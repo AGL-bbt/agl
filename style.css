@@ -412,3 +412,14 @@ body.k-mode main#view { padding-bottom: calc(var(--nav-h) + 96px + env(safe-area
 .money.sm input { font-size: 1.05rem; padding: 8px 0; }
 .pl-b .btn.tiny { width: 34px; height: 38px; padding: 0; }
 .pl-total { font-size: 1.05rem; padding: 10px 2px; }
+
+/* ---------- Pilihan cepat (quick options) ---------- */
+.k-tags { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 10px; margin-bottom: 10px; box-shadow: var(--shadow); }
+.k-last { font-size: .85rem; margin-bottom: 8px; } .k-last em { color: var(--red2); font-style: normal; font-weight: 800; }
+.chip.tag { font-size: .95rem; padding: 10px 14px; font-weight: 700; }
+.chip.tag:disabled { opacity: .45; }
+.chip.tag.on { background: var(--red2); border-color: var(--red2); color: #fff; }
+.q-tag { display: inline-block; margin-left: 6px; background: #FDE7C3; color: #9A5B00; font-style: normal; font-weight: 800; font-size: .9rem; padding: 1px 8px; border-radius: 8px; }
+.tagtxt { color: var(--red2); }
+.chip.tagedit { display: inline-flex; align-items: center; gap: 6px; } .chip.tagedit .x { border: 0; background: none; color: var(--bad); font-size: .9rem; padding: 0 2px; }
+.tag-form { display: flex; gap: 8px; margin-top: 8px; } .tag-form .inp { margin: 0; } .tag-form .btn { flex: none; }

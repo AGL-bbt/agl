@@ -54,6 +54,7 @@ export function defaultSettings() {
     posEnabled: true,           // Kaunter (POS) mode
     queueEnabled: true,         // Giliran: orders wait in a queue until marked Selesai
     menu: [],                   // [{id, name, price (sen), cat, hidden}]
+    quickTags: ['Pedas', 'Extra pedas', 'Tak pedas', 'Tak gunting', 'Bungkus'], // Pilihan cepat (no price)
     openingStock: 0,
     setupDone: false,
     setupDate: null,

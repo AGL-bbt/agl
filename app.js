@@ -6,13 +6,13 @@ import * as F from './finance.js';
 import * as DB from './db.js';
 import { barChart, lineChart, donut, initChartTips } from './charts.js';
 
-export const APP_VERSION = '1.5.0';
+export const APP_VERSION = '1.6.0';
 
 /* ================================================================== */
 /* State & helpers                                                     */
 /* ================================================================== */
 const S = { settings: F.defaultSettings(), days: [], txns: [], allocations: [], stock: [], orders: [] };
-const ui = { plist: null, cart: [], cartNote: '', kTab: 'menu', kCat: 'Semua', kPay: 'tunai', view: 'utama', calMonth: null, repMode: 'bulan', repMonth: null, repYear: null, fund: 'SUBUH', newColor: null, expTab: 'kos', wFund: 'SUBUH', busy: false, locked: false, hiddenAt: 0 };
+const ui = { lastLine: -1, plist: null, cart: [], cartNote: '', kTab: 'menu', kCat: 'Semua', kPay: 'tunai', view: 'utama', calMonth: null, repMode: 'bulan', repMonth: null, repYear: null, fund: 'SUBUH', newColor: null, expTab: 'kos', wFund: 'SUBUH', busy: false, locked: false, hiddenAt: 0 };
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1062,6 +1062,9 @@ function viewTetapan() {
     <label class="toggle"><input type="checkbox" id="qOn" ${s.queueEnabled ? 'checked' : ''}><span>Guna Giliran (pesanan menunggu → Selesai) & "bayar nanti"</span></label>
     <div class="list">${(s.menu || []).map(m => `<div class="li" data-act="menuEdit" data-arg="${m.id}"><div><b>${esc(m.name)}${m.hidden ? ' <span class="pill">Tersembunyi</span>' : ''}</b><small>${esc(m.cat || 'Lain-lain')}</small></div><span class="amt">${rm(m.price)}</span></div>`).join('') || '<p class="small muted">Belum ada item menu.</p>'}</div>
     <button class="btn gold full" data-act="menuNew">+ Tambah item menu</button>
+    <label class="fl">Pilihan cepat <span class="muted">(tanpa harga — cth. Pedas, Tak gunting)</span></label>
+    <div class="chips">${(s.quickTags || []).map(t => `<span class="chip tagedit">${esc(t)} <button class="x" data-act="tagDel" data-arg="${esc(t)}" aria-label="Buang">✕</button></span>`).join('') || '<span class="small muted">Tiada.</span>'}</div>
+    <form id="setTag" class="tag-form" autocomplete="off"><input class="inp" name="tag" maxlength="20" placeholder="Tambah pilihan (cth: Kurang garam)"><button class="btn light">+ Tambah</button></form>
     <p class="small muted">Tukar harga hanya memberi kesan kepada pesanan baharu. Pesanan lama kekal dengan harga asal.</p></div>
 
   <h2 class="sec">Senarai Tabung</h2>
@@ -1102,6 +1105,12 @@ function viewTetapan() {
 function bindSettingsForms() {
   if (ui.view !== 'tetapan') return;
   const s = S.settings;
+  const tf = $('#setTag');
+  if (tf) tf.onsubmit = e => { e.preventDefault(); guarded(async () => {
+    const t = tf.tag.value.trim(); if (!t) return;
+    if ((s.quickTags || []).some(x => x.toLowerCase() === t.toLowerCase())) throw new Error('Pilihan itu sudah ada.');
+    s.quickTags = [...(s.quickTags || []), t]; await saveSettings(); render(); toast(`✅ Pilihan "${t}" ditambah`, 'ok');
+  }); };
   const qo = $('#qOn'); if (qo) qo.onchange = () => guarded(async () => { s.queueEnabled = qo.checked; await saveSettings(); toast(qo.checked ? 'Giliran diaktifkan' : 'Giliran dimatikan', 'ok'); });
   const po = $('#posOn'); if (po) po.onchange = () => guarded(async () => { s.posEnabled = po.checked; await saveSettings(); toast(po.checked ? 'Mod Kaunter diaktifkan' : 'Mod Kaunter dimatikan', 'ok'); });
   const on = (id, fn, after) => { const f = $(id); if (f) f.onsubmit = e => { e.preventDefault(); guarded(async () => { await fn(f); await saveSettings(); if (after) await after(); toast('✅ Tetapan disimpan', 'ok'); applyTheme(); render(); }); }; };
@@ -1226,6 +1235,8 @@ function editOpening(t) {
 /* ================================================================== */
 const hhmm = iso => { try { return new Intl.DateTimeFormat('en-GB', { timeZone: F.TZ, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(iso)); } catch { return ''; } };
 const cartTotal = () => F.cartTotal(ui.cart);
+const tagTxt = l => l.tags && l.tags.length ? ' — ' + l.tags.join(', ') : '';
+const cleanLine = l => ({ mid: l.mid, name: l.name, price: l.price, qty: l.qty, ...(l.tags && l.tags.length ? { tags: [...l.tags] } : {}) });
 const cartQty = () => ui.cart.reduce((a, l) => a + l.qty, 0);
 
 function viewKaunter() {
@@ -1237,7 +1248,7 @@ function viewKaunter() {
   const today = F.posDayTotal(S, t), all = F.ordersOn(S, t, { includeVoid: true }).sort((a, b) => b.no - a.no);
   const queue = F.queueOrders(S);
   if (!s.queueEnabled && ui.kTab === 'queue') ui.kTab = 'menu';
-  const inCart = id => (ui.cart.find(l => l.mid === id) || {}).qty || 0;
+  const inCart = id => ui.cart.filter(l => l.mid === id).reduce((n, l) => n + l.qty, 0);
   const top = `<div class="k-top"><div><b>🧾 Kaunter</b><small>${fdl(t)}</small></div><div class="k-sum"><small>Jualan hari ini</small><b>${rm(today)}</b><small>${F.ordersOn(S, t).length} pesanan</small></div></div>
     <div class="seg seg3"><button class="${ui.kTab === 'menu' ? 'on' : ''}" data-act="kTab" data-arg="menu">Menu</button>${s.queueEnabled ? `<button class="${ui.kTab === 'queue' ? 'on' : ''} ${queue.length ? 'has-q' : ''}" data-act="kTab" data-arg="queue">Giliran (${queue.length})</button>` : ''}<button class="${ui.kTab === 'orders' ? 'on' : ''}" data-act="kTab" data-arg="orders">Pesanan (${all.length})</button></div>`;
   if (ui.kTab === 'queue') return top + (queue.length ? `<div class="q-list">${queue.map(queueCard).join('')}</div><p class="small muted center">Siapkan ikut turutan. Pesanan paling lama di atas.</p>` : '<div class="card center"><p><b>Tiada pesanan menunggu 👍</b></p><p class="small muted">Pesanan baharu akan muncul di sini mengikut turutan.</p></div>');
@@ -1245,10 +1256,19 @@ function viewKaunter() {
   if (!menu.length) return top + `<div class="card center"><p><b>Belum ada menu.</b></p><p class="small muted">Tambah item jualan anda (nama & harga) untuk mula guna Kaunter.</p>
     <button class="btn gold full" data-act="menuNew">+ Tambah item menu</button><button class="btn light full" data-act="kCustom">Jual item lain (harga sendiri)</button></div>`;
   return top + (cats.length > 2 ? `<div class="chips k-cats">${cats.map(c => `<button class="chip ${ui.kCat === c ? 'on' : ''}" data-act="kCat" data-arg="${esc(c)}">${esc(c)}</button>`).join('')}</div>` : '')
+    + quickTagsRow()
     + `<div class="k-grid">${list.map(m => `<button class="mi ${inCart(m.id) ? 'in' : ''}" data-act="kAdd" data-arg="${m.id}">${inCart(m.id) ? `<i>${inCart(m.id)}</i>` : ''}<b>${esc(m.name)}</b><span>${rm(m.price)}</span></button>`).join('')}
       <button class="mi other" data-act="kCustom"><b>+ Item lain</b><span>harga sendiri</span></button></div>
     <p class="small muted center">Sentuh item untuk tambah ke troli. Sentuh troli di bawah untuk ubah kuantiti.</p>
     <div class="center"><button class="link" data-act="menuNew">+ Tambah item menu</button> · <button class="link" data-act="go" data-arg="tetapan">Urus menu</button></div>`;
+}
+
+function quickTagsRow() {
+  const tags = S.settings.quickTags || [];
+  if (!tags.length) return '';
+  const last = ui.cart[ui.lastLine];
+  return `<div class="k-tags"><div class="k-last">${last ? `Pilihan untuk: <b>${last.qty}× ${esc(last.name)}</b>${last.tags && last.tags.length ? `<em>${esc(tagTxt(last))}</em>` : ''}` : '<span class="muted">Sentuh item dahulu, kemudian pilihan di bawah</span>'}</div>
+    <div class="chips">${tags.map(t => `<button class="chip tag ${last && (last.tags || []).includes(t) ? 'on' : ''}" data-act="kTag" data-arg="${esc(t)}" ${last ? '' : 'disabled'}>${esc(t)}</button>`).join('')}</div></div>`;
 }
 
 function renderCartBar() {
@@ -1260,7 +1280,7 @@ function renderCartBar() {
 
 function cartSheet() {
   if (!ui.cart.length) { closeSheet(); return; }
-  openSheet(`<h3>Troli</h3><div class="list">${ui.cart.map((l, i) => `<div class="li cart-li"><div><b>${esc(l.name)}</b><small>${rm(l.price)} seunit</small></div>
+  openSheet(`<h3>Troli</h3><div class="list">${ui.cart.map((l, i) => `<div class="li cart-li"><div><b>${esc(l.name)}</b><small>${rm(l.price)} seunit${l.tags && l.tags.length ? ` · <b class="tagtxt">${esc(l.tags.join(', '))}</b>` : ''}</small></div>
       <div class="qty"><button class="btn tiny light" data-act="kQty" data-arg="${i}:-1">−</button><b>${l.qty}</b><button class="btn tiny light" data-act="kQty" data-arg="${i}:1">+</button></div><span class="amt">${rm(l.price * l.qty)}</span></div>`).join('')}</div>
     <div class="rv strong"><span>Jumlah</span><b>${rm(cartTotal())}</b></div>
     <label class="fl">Catatan pesanan <span class="muted">(pilihan)</span><input class="inp" id="cNote" maxlength="60" value="${esc(ui.cartNote)}" placeholder="cth: tak pedas, bungkus, meja 3"></label>
@@ -1276,9 +1296,9 @@ function customItemSheet() {
     <button class="btn primary big-btn full">Tambah ke troli</button></form>`, p => {
     const f = $('#cif', p); setTimeout(() => f.price.focus(), 250);
     f.onsubmit = e => { e.preventDefault(); guarded(async () => {
-      const price = readMoney(f, 'price'); const qty = Math.round(Number(f.qty.value));
+      const price = readMoney(f, 'price', { allowZero: true }); const qty = Math.round(Number(f.qty.value));
       if (!(qty >= 1 && qty <= 999)) throw new Error('Kuantiti mesti 1 hingga 999.');
-      ui.cart.push({ mid: null, name: f.name.value.trim() || 'Item lain', price, qty }); closeSheet(); render();
+      ui.cart.push({ mid: null, name: f.name.value.trim() || 'Item lain', price, qty, tags: [] }); ui.lastLine = ui.cart.length - 1; closeSheet(); render();
     }); };
   });
 }
@@ -1322,8 +1342,8 @@ function paySheet(orderId = null, { finish = false } = {}) {
         o = { ...ex, unpaid: false, pay: ui.kPay, paid, change, paidAt: nowIso(), ...(finish ? { status: 'done', doneAt: nowIso() } : {}) };
       } else {
         const t = T();
-        o = { id: uid(), date: t, no: F.nextOrderNo(S, t), time: nowIso(), items: ui.cart.map(l => ({ mid: l.mid, name: l.name, price: l.price, qty: l.qty })), total, pay: ui.kPay, paid, change, note: ui.cartNote.trim(), status: S.settings.queueEnabled ? 'queue' : 'done' };
-        ui.cart = []; ui.cartNote = '';
+        o = { id: uid(), date: t, no: F.nextOrderNo(S, t), time: nowIso(), items: ui.cart.map(cleanLine), total, pay: ui.kPay, paid, change, note: ui.cartNote.trim(), status: S.settings.queueEnabled ? 'queue' : 'done' };
+        ui.cart = []; ui.cartNote = ''; ui.lastLine = -1;
       }
       await saveOrder(o);
       closeSheet(); render(); doneSheet(o, { finished: finish });
@@ -1335,9 +1355,9 @@ function paySheet(orderId = null, { finish = false } = {}) {
 async function saveLater() {
   if (!ui.cart.length) return;
   const t = T();
-  const o = { id: uid(), date: t, no: F.nextOrderNo(S, t), time: nowIso(), items: ui.cart.map(l => ({ mid: l.mid, name: l.name, price: l.price, qty: l.qty })), total: cartTotal(), pay: null, paid: null, change: null, unpaid: true, note: ui.cartNote.trim(), status: 'queue' };
+  const o = { id: uid(), date: t, no: F.nextOrderNo(S, t), time: nowIso(), items: ui.cart.map(cleanLine), total: cartTotal(), pay: null, paid: null, change: null, unpaid: true, note: ui.cartNote.trim(), status: 'queue' };
   await saveOrder(o);
-  ui.cart = []; ui.cartNote = ''; closeSheet(); render();
+  ui.cart = []; ui.cartNote = ''; ui.lastLine = -1; closeSheet(); render();
   toast(`📝 Order #${o.no} masuk giliran · belum bayar ${rm(o.total)}`, 'ok');
 }
 
@@ -1354,7 +1374,7 @@ function queueCard(o) {
   return `<div class="qcard ${paid ? '' : 'unpaid'} ${m >= 15 ? 'late' : ''}">
     <div class="q-h"><b class="q-no">#${o.no}</b><span class="q-t">⏱ ${minsAgo(o.time)}</span>${o.date !== T() ? `<span class="pill">${fd(o.date)}</span>` : ''}
       <span class="pill ${paid ? 'ok' : 'warn'}">${paid ? 'Sudah bayar' : 'Belum bayar ' + rm(o.total)}</span></div>
-    <ul class="q-items">${o.items.map(l => `<li><b>${l.qty}×</b> ${esc(l.name)}</li>`).join('')}</ul>
+    <ul class="q-items">${o.items.map(l => `<li><b>${l.qty}×</b> ${esc(l.name)}${l.tags && l.tags.length ? `<em class="q-tag">${esc(l.tags.join(', '))}</em>` : ''}</li>`).join('')}</ul>
     ${o.note ? `<div class="q-note">📝 ${esc(o.note)}</div>` : ''}
     <div class="row2"><button class="btn light" data-act="kOrder" data-arg="${o.id}">Butiran</button><button class="btn ${paid ? 'primary' : 'gold'}" data-act="kDone" data-arg="${o.id}">${paid ? '✔ Selesai' : 'Bayar & Selesai'}</button></div></div>`;
 }
@@ -1381,7 +1401,7 @@ async function saveOrder(o) {
 
 function receiptText(o) {
   const s = S.settings;
-  const lines = o.items.map(l => `${l.qty} x ${l.name}  ${rm(l.price * l.qty)}`).join('\n');
+  const lines = o.items.map(l => `${l.qty} x ${l.name}${tagTxt(l)}  ${rm(l.price * l.qty)}`).join('\n');
   return `*${s.businessName.toUpperCase()}*\nResit #${o.no} · ${fd(o.date)} ${hhmm(o.time)}\n\n${lines}\n\n*JUMLAH: ${rm(o.total)}*\n${F.isPaid(o) ? `Bayaran: ${F.PAY_METHODS[o.pay]}${o.pay === 'tunai' && o.paid !== null ? ` ${rm(o.paid)} · Baki ${rm(o.change)}` : ''}` : 'BELUM DIBAYAR'}${o.note ? '\nCatatan: ' + o.note : ''}${o.void ? '\n(PESANAN INI DIBATALKAN)' : ''}\n\nTerima kasih! 🍗`;
 }
 async function shareReceipt(o) {
@@ -1401,7 +1421,7 @@ function doneSheet(o, { finished = false } = {}) {
 }
 
 function orderRow(o) {
-  const items = o.items.map(l => `${l.qty}× ${esc(l.name)}`).join(', ');
+  const items = o.items.map(l => `${l.qty}× ${esc(l.name)}${esc(tagTxt(l))}`).join(', ');
   const st = o.void ? ' · DIBATALKAN' : (F.inQueue(o) ? ' · 🟠 Menunggu' : '') + (F.isPaid(o) ? '' : ' · Belum bayar');
   return `<div class="li ${o.void ? 'void' : ''}" data-act="kOrder" data-arg="${o.id}"><div><b>#${o.no} · ${hhmm(o.time)}${st}</b><small>${items} · ${F.isPaid(o) ? (F.PAY_METHODS[o.pay] || o.pay) : 'bayar nanti'}${o.note ? ' · 📝 ' + esc(o.note) : ''}</small></div><span class="amt ${o.void ? 'muted' : F.isPaid(o) ? 'g' : 'b'}">${rm(o.total)}</span></div>`;
 }
@@ -1411,7 +1431,7 @@ function orderSheet(id) {
   openSheet(`<h3>Pesanan #${o.no}</h3><p class="muted">${fdl(o.date)} · ${hhmm(o.time)} · ${F.isPaid(o) ? (F.PAY_METHODS[o.pay] || o.pay) : '<b class="neg">Belum bayar</b>'}${F.inQueue(o) ? ' · 🟠 Menunggu ' + minsAgo(o.time) : ''}</p>
     ${o.note ? `<div class="note-box small">📝 ${esc(o.note)}</div>` : ''}
     ${o.void ? `<div class="alert red small">${ICON.warn}<div>Dibatalkan${o.voidReason ? ': ' + esc(o.voidReason) : ''}. Tidak dikira dalam jualan.</div></div>` : ''}
-    <div class="card rv-card">${o.items.map(l => `<div class="rv"><span>${l.qty} × ${esc(l.name)}</span><b>${rm(l.price * l.qty)}</b></div>`).join('')}
+    <div class="card rv-card">${o.items.map(l => `<div class="rv"><span>${l.qty} × ${esc(l.name)}${l.tags && l.tags.length ? ` <b class="tagtxt">${esc(tagTxt(l))}</b>` : ''}</span><b>${rm(l.price * l.qty)}</b></div>`).join('')}
       <div class="rv strong"><span>Jumlah</span><b>${rm(o.total)}</b></div>
       ${o.pay === 'tunai' && o.paid !== null && o.paid !== undefined ? `<div class="rv"><span>Diterima / Baki</span><b>${rm(o.paid)} / ${rm(o.change)}</b></div>` : ''}</div>
     ${!o.void && !F.isPaid(o) ? `<button class="btn gold big-btn full" data-act="kPayOrder" data-arg="${o.id}">Terima bayaran ${rm(o.total)}</button>` : ''}
@@ -1444,7 +1464,7 @@ function menuItemSheet(id) {
     const f = $('#mif', p); if (!id) setTimeout(() => f.name.focus(), 250);
     f.onsubmit = e => { e.preventDefault(); guarded(async () => {
       const name = f.name.value.trim(); if (!name) throw new Error('Nama item wajib diisi.');
-      const price = readMoney(f, 'price');
+      const price = readMoney(f, 'price', { allowZero: true });
       if (s.menu.some(x => x.id !== id && x.name.toLowerCase() === name.toLowerCase())) throw new Error('Nama item sudah ada dalam menu.');
       const item = { ...(id ? m : { id: uid() }), name, price, cat: f.cat.value.trim(), hidden: id ? f.hidden.checked : false };
       s.menu = id ? s.menu.map(x => x.id === id ? item : x) : [...s.menu, item];
@@ -1553,8 +1573,8 @@ async function loadDemo() {
   }
   // Giliran demo: three orders waiting today (one paid, two "bayar nanti")
   const now = Date.now(), m0 = settings.menu;
-  const qo = [[9, [[m0[1], 2], [m0[3], 1]], false, ''], [5, [[m0[0], 3], [m0[5], 2]], true, 'tak pedas'], [1, [[m0[2], 1], [m0[4], 1]], true, 'bungkus']]
-    .map(([ago, its, unpaid, note], i) => { const items = its.map(([m, q]) => ({ mid: m.id, name: m.name, price: m.price, qty: q }));
+  const qo = [[9, [[m0[1], 2, ['Extra pedas']], [m0[3], 1]], false, ''], [5, [[m0[0], 2, ['Tak pedas']], [m0[0], 1, ['Tak gunting']], [m0[5], 2]], true, ''], [1, [[m0[2], 1, ['Pedas']], [m0[4], 1]], true, 'bungkus']]
+    .map(([ago, its, unpaid, note], i) => { const items = its.map(([m, q, tags]) => ({ mid: m.id, name: m.name, price: m.price, qty: q, ...(tags ? { tags } : {}) }));
       return { id: uid(), date: t, no: i + 1, time: new Date(now - ago * 60000).toISOString(), items, total: F.cartTotal(items), pay: unpaid ? null : 'tunai', paid: unpaid ? null : F.cartTotal(items), change: unpaid ? null : 0, unpaid, note, status: 'queue' }; });
   orders.push(...qo);
   const di = days.findIndex(d => d.date === t);
@@ -1601,9 +1621,23 @@ const ACTIONS = {
   logoDel: () => guarded(async () => { S.settings.logo = null; await saveSettings(); render(); }),
   fxToggle: id => guarded(async () => { const f = S.settings.fixedExpenses.find(x => x.id === id); f.active = !f.active; if (f.active) { const ns = fxStart(f.day); if (ns > f.startMonth) f.startMonth = ns; } await saveSettings(); await applyFixedExpenses(); render(); }),
   fxDel: id => guarded(async () => { if (!await ask({ title: 'Buang belanja tetap?', msg: 'Rekod belanja yang sudah dibuat tidak dipadam.', ok: 'Buang', danger: true })) return; S.settings.fixedExpenses = S.settings.fixedExpenses.filter(x => x.id !== id); await saveSettings(); render(); }),
-  kAdd: id => { const m = S.settings.menu.find(x => x.id === id); if (!m) return; const l = ui.cart.find(x => x.mid === id); if (l) l.qty++; else ui.cart.push({ mid: id, name: m.name, price: m.price, qty: 1 }); render(); },
-  kQty: arg => { const [i, d] = arg.split(':'); const l = ui.cart[Number(i)]; if (!l) return; l.qty += Number(d); if (l.qty <= 0) ui.cart.splice(Number(i), 1); cartSheet(); render(); },
-  kCart: () => cartSheet(), kClear: () => { ui.cart = []; closeSheet(); render(); }, kPay: () => paySheet(),
+  kAdd: id => {
+    const m = S.settings.menu.find(x => x.id === id); if (!m) return;
+    // same item without options → add quantity; otherwise a new line (so "1 pedas + 1 tak pedas" stay separate)
+    const i = ui.cart.findIndex(x => x.mid === id && !(x.tags && x.tags.length));
+    if (i >= 0) { ui.cart[i].qty++; ui.lastLine = i; } else { ui.cart.push({ mid: id, name: m.name, price: m.price, qty: 1, tags: [] }); ui.lastLine = ui.cart.length - 1; }
+    render();
+  },
+  kTag: tag => {
+    const l = ui.cart[ui.lastLine]; if (!l) { toast('Sentuh item dahulu, kemudian pilihan.'); return; }
+    l.tags = l.tags || [];
+    if (l.tags.includes(tag)) l.tags = l.tags.filter(t => t !== tag);
+    else { if (/pedas/i.test(tag)) l.tags = l.tags.filter(t => !/pedas/i.test(t)); l.tags.push(tag); } // only one spice level
+    render();
+  },
+  kQty: arg => { const [i, d] = arg.split(':'); const l = ui.cart[Number(i)]; if (!l) return; l.qty += Number(d); if (l.qty <= 0) { ui.cart.splice(Number(i), 1); ui.lastLine = ui.cart.length - 1; } cartSheet(); render(); },
+  tagDel: t => guarded(async () => { S.settings.quickTags = (S.settings.quickTags || []).filter(x => x !== t); await saveSettings(); render(); }),
+  kCart: () => cartSheet(), kClear: () => { ui.cart = []; ui.lastLine = -1; closeSheet(); render(); }, kPay: () => paySheet(),
   kLater: () => guarded(saveLater), kDone: id => guarded(() => finishOrder(id)), kPayOrder: id => paySheet(id),
   kRequeue: id => guarded(async () => { const o = S.orders.find(x => x.id === id); await saveOrder({ ...o, status: 'queue' }); closeSheet(); ui.kTab = 'queue'; render(); }),
   kCustom: () => customItemSheet(), kTab: tb => { ui.kTab = tb; render(); }, kCat: c => { ui.kCat = c; render(); },
