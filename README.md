@@ -1,132 +1,108 @@
 # AGL Smart Finance — Ayam Gunting Ledang
 
-A private, offline Progressive Web App (PWA) that manages AGL's sales, capital, expenses and three funds (Tabung Subuh, Tabung Salam, Tabung AGL).
-The interface is in Bahasa Melayu, and all records stay **on your phone** (IndexedDB). Nothing is uploaded, and there are no analytics or AI calls.
+Aplikasi kewangan peribadi (PWA) untuk menguruskan jualan, modal, belanja dan tabung perniagaan Ayam Gunting Ledang.
+Semua rekod disimpan **dalam telefon sahaja**. Tiada data dihantar ke mana-mana pelayan, tiada analitik dan tiada AI.
 
-**Daily use:** Open app → type today's sales → **Simpan**. On closed days, press **Cuti**. Everything else is calculated automatically.
+**Penggunaan harian:** Buka aplikasi → taip jualan hari ini → **Simpan**. Hari tidak berniaga → tekan **Cuti**. Semua pengiraan lain dibuat secara automatik.
+
+Alamat aplikasi: **https://agl-bbt.github.io/agl/**
 
 ---
 
-## 1. What's in this folder
+## 1. Fail dalam repository ini
 
-| File | Purpose |
+| Fail | Fungsi |
 |---|---|
-| `index.html` | App shell |
-| `css/style.css` | Design (deep red / golden yellow / cream, light & dark mode) |
-| `js/finance.js` | Finance engine: pure, deterministic, all money in integer sen |
-| `js/app.js` | User interface, backup/restore, PIN, exports |
-| `js/db.js` | Local IndexedDB storage |
-| `js/charts.js` | Offline charts (no internet libraries) |
-| `sw.js` | Service worker (offline use + safe updates) |
-| `manifest.webmanifest`, `icons/` | Home-screen installation and AGL icon |
-| `.nojekyll` | Tells GitHub Pages to serve files as-is |
-| `tests/finance.test.mjs` | 103 automated finance tests (`node tests/finance.test.mjs`) |
+| `index.html` | Halaman utama aplikasi |
+| `style.css` | Reka bentuk (merah pekat, kuning keemasan, krim; mod cerah & gelap) |
+| `app.js` | Paparan aplikasi, sandaran, PIN, eksport |
+| `finance.js` | Enjin pengiraan kewangan (semua wang dikira dalam sen, tiada ralat bundar) |
+| `db.js` | Storan dalam telefon (IndexedDB) |
+| `charts.js` | Carta (berfungsi tanpa internet) |
+| `sw.js` | Membolehkan aplikasi berfungsi tanpa internet & kemas kini selamat |
+| `manifest.webmanifest`, fail ikon `.png` | Pemasangan di skrin utama & ikon AGL |
 
 ---
 
-## 2. Deploy (free HTTPS hosting) — Option A: GitHub Pages (recommended)
+## 2. Pasang di telefon Android
 
-You only need a web browser. A computer is easiest, but a phone works too.
-
-1. Go to **https://github.com** and create a free account (or sign in).
-2. Click **+ → New repository**.
-   - Repository name: `agl` (you can use any name, but avoid spaces).
-   - Choose **Public**. Free GitHub Pages requires a public repository. Only the app *code* is public. Your financial records are never uploaded; they live only on the phone.
-   - Click **Create repository**.
-3. On the new repository page, click **uploading an existing file**.
-4. Unzip `AGL-Smart-Finance.zip` on your computer. Open the unzipped folder and **drag everything inside it** (`index.html`, `sw.js`, `manifest.webmanifest`, `.nojekyll`, and the folders `css`, `js`, `icons`, `tests`) into the upload box.
-   - `index.html` must be at the top level of the repository, not inside another folder.
-   - `.nojekyll` is a hidden file. If your computer hides it, the app still works without it.
-5. Click **Commit changes**.
-6. Go to **Settings → Pages**. Under *Build and deployment*, set **Source: Deploy from a branch**, **Branch: main**, **Folder: / (root)**, then click **Save**.
-7. Wait 1–3 minutes, then refresh the page. GitHub shows your address, for example:
-   **`https://YOUR-USERNAME.github.io/agl/`**
-
-### Option B: Cloudflare Pages (no repository needed)
-1. Create a free account at **https://dash.cloudflare.com**, then go to **Workers & Pages → Create → Pages → Upload assets**.
-2. Name the project (for example `agl-kewangan`) and drag in the **unzipped folder**, then click **Deploy**.
-3. Your address will be `https://agl-kewangan.pages.dev`.
-
-> ⚠️ **Pick one address and keep it forever.** The phone stores data per web address. If you later move to a different URL, the records will not appear there. Use **Backup → Restore** to move them (see §6).
+1. Buka **Google Chrome** di telefon dan pergi ke **https://agl-bbt.github.io/agl/**
+2. Chrome akan tunjuk **"Install app"** atau **"Add to Home screen"**. Jika tidak muncul, tekan **⋮ (menu) → Install app / Add to Home screen**.
+3. Tekan **Install**. Ikon merah **AGL** akan muncul di skrin utama.
+4. Buka dari ikon tersebut. Aplikasi dibuka skrin penuh tanpa perlu buka Chrome, dan berfungsi **tanpa internet** selepas dibuka sekali.
+5. Kali pertama, buka semasa ada internet supaya aplikasi dapat menyimpan dirinya untuk kegunaan luar talian.
 
 ---
 
-## 3. Open and install on the Android phone
+## 3. Mula guna dengan rekod sebenar
 
-1. On the phone, open **Google Chrome** and go to your app address.
-2. Chrome shows **"Install app"** or **"Add to Home screen"**. If it doesn't, tap **⋮ (menu) → Install app / Add to Home screen**.
-3. Tap **Install**. The red **AGL** icon appears on the home screen.
-4. Open it from the icon. It runs full-screen without opening Chrome or Claude, and it works **without internet** after the first open.
-5. The first time, open it once while online so it can save itself for offline use.
+1. **Kali pertama buka → Persediaan:** masukkan
+   - *Modal perniagaan permulaan*: wang tunai untuk berniaga.
+   - *Baki Tabung AGL / Subuh / Salam sedia ada*: jumlah wang dalam setiap tabung sekarang.
+   - *Modal minimum untuk minggu depan*: contohnya, anggaran belian stok seminggu.
+   - *Sasaran Tabung Salam* (pilihan).
 
----
+   *Modal permulaan* dan *Baki Tabung AGL* **kedua-duanya dimasukkan** ke Tabung AGL. Jangan isi jumlah yang sama dua kali.
+2. *(Pilihan)* Cuba dahulu dengan **"Cuba dahulu dengan data demo"**. Sebelum guna sebenar, pergi ke **Tetapan → Kosongkan data demo**.
+3. **Setiap hari berniaga:** Utama → taip jualan → **Simpan**. **Hari cuti:** tekan **Cuti**.
+4. **Bila beli barang:** **+ Rekod Modal/Kos** → jumlah → kategori jika mahu (Ayam, Tepung…) → **Simpan**. Semua belian dibayar daripada Tabung AGL.
+5. **Bila masukkan duit sendiri ke dalam perniagaan:** **+ Rekod Modal/Kos → Tambah Modal**. Ini **bukan** jualan atau keuntungan.
+6. **Keluarkan duit daripada tabung:** **Pengeluaran**. Tabung Salam dikunci. Pengeluaran kecemasan mesti dibenarkan dahulu dalam Tetapan, dan memerlukan sebab serta pengesahan bertaip.
+7. **Setiap Ahad (atau selepasnya):** **Tabung → Semak & Sahkan Agihan**. Aplikasi akan:
+   1. memulangkan modal yang digunakan minggu itu (termasuk modal yang belum pulih dari minggu sebelumnya) ke Tabung AGL;
+   2. menambah Tabung AGL sehingga cukup modal minimum;
+   3. membahagikan hanya baki tunai yang positif mengikut peratus, contohnya **50% Subuh / 30% Salam / 20% AGL**.
 
-## 4. Start entering real records
+   Selepas sahkan, **pindahkan wang sebenar sendiri**. Aplikasi tidak menyentuh akaun bank. Setiap minggu hanya boleh disahkan sekali.
+8. **Tambah tabung baharu (Tetapan → Senarai Tabung → + Tambah Tabung):** isi nama, tujuan, warna, baki sedia ada dan sasaran (pilihan). Boleh juga dikunci seperti Tabung Salam.
+   - Tabung baharu bermula dengan **0%**. Laraskan **Peratus agihan tabung** supaya jumlahnya **100%** semula.
+   - Tabung boleh ditukar nama atau warna, dikunci/dibuka, ditambah wang sendiri (**+ Tambah Simpanan**), atau diarkibkan (baki mesti RM 0 dahulu).
+   - Tabung AGL ialah tabung modal perniagaan dan tidak boleh dikunci atau diarkibkan.
+9. **Kalendar (tab Rekod):** hijau = Berniaga, kelabu = Cuti, oren = Belum direkod, biru = Pembelian stok. Sentuh mana-mana tarikh untuk rekod, edit atau lihat butiran.
 
-1. **First open → Persediaan (setup):** enter
-   - *Modal perniagaan permulaan*: business cash for operating.
-   - *Baki Tabung AGL / Subuh / Salam sedia ada*: what each fund holds today.
-   - *Modal minimum untuk minggu depan*: for example, roughly one week's stock purchase.
-   - *Sasaran Tabung Salam* (optional).
-
-   *Modal permulaan* and *Baki Tabung AGL* are **both added** to Tabung AGL, so don't enter the same money twice.
-2. *(Optional)* Try **"Cuba dahulu dengan data demo"** first to explore. Then go to **Tetapan → Kosongkan data demo** before real use.
-3. **Every business day:** Utama → type sales → **Simpan**. **Closed day:** **Cuti**.
-4. **When buying supplies:** **+ Rekod Modal/Kos** → amount → optional category (Ayam, Tepung…) → **Simpan**. Purchases are paid from Tabung AGL.
-5. **Adding your own money to the business:** **+ Rekod Modal/Kos → Tambah Modal**. This is never counted as sales or profit.
-6. **Taking money out of Tabung Subuh:** **Pengeluaran**. Tabung Salam is locked; emergency withdrawal must be enabled in Tetapan and needs a reason plus a typed confirmation.
-7. **Every Sunday (or after):** **Tabung → Semak & Sahkan Agihan**. The app:
-   1. recovers the capital used that week, plus any capital still unrecovered from earlier weeks, back to Tabung AGL;
-   2. tops Tabung AGL up to the minimum capital;
-   3. splits only the remaining positive cash: **50% Subuh / 30% Salam / 20% AGL** (changeable in Tetapan; must total 100%).
-
-   After confirming, **move the real money yourself**. The app never touches bank accounts. Each week can only be confirmed once.
-8. **More tabung (Tetapan → Senarai Tabung → + Tambah Tabung):** give it a name, purpose, colour, optional opening balance and savings target, and optionally lock it like Tabung Salam. A new tabung starts at 0%, so adjust **Peratus agihan tabung** to total 100% again. You can rename, recolour, lock/unlock, add money manually (**+ Tambah Simpanan**) or archive a tabung (its balance must be RM0 first). Tabung AGL is the business capital fund and cannot be locked or archived.
-9. **Calendar (Rekod tab):** green = Berniaga, grey = Cuti, orange = Belum direkod, blue = Pembelian stok. Tap any date to enter, edit or view.
-
-**Spec example check:** sales RM2,000 and expenses RM800 → Subuh RM600, Salam RM360, extra AGL RM240, capital recovery RM800, total to AGL RM1,040, total RM2,000 ✔ (automated test).
+**Contoh pengiraan:** jualan RM2,000, belanja RM800 → Subuh RM600, Salam RM360, simpanan tambahan AGL RM240, pemulihan modal RM800, jumlah ke Tabung AGL RM1,040. Jumlah keseluruhan RM2,000 ✔
 
 ---
 
-## 5. Back up your records (do this weekly)
+## 4. Sandaran data (buat setiap minggu)
 
-Tetapan → **💾 Buat sandaran** → choose **Kongsi** and save the `.json` file to **Google Drive** or send it to yourself on **WhatsApp**/email. The app reminds you after 7 days.
+Tetapan → **💾 Buat sandaran** → pilih **Kongsi** dan simpan fail `.json` di **Google Drive**, atau hantar kepada diri sendiri melalui **WhatsApp**/e-mel. Aplikasi akan memberi peringatan selepas 7 hari.
 
-- **Why:** records live in Chrome's storage on this phone. They are **lost** if you *Clear storage/data* for Chrome or the site, uninstall Chrome, reset the phone, or lose it.
-- **Restore / change phone:** install the app on the new phone (same address) → finish setup (any numbers) → Tetapan → **📂 Pulihkan** → pick the `.json` file → type `PULIH`. The file is checked (checksum + structure) before anything is replaced.
-- **Exports:** Laporan → CSV files (open directly in Excel or Google Sheets). Laporan → **Cetak** gives a printable monthly summary (save it as PDF from the print screen).
+- **Kenapa penting:** rekod disimpan dalam storan Chrome di telefon ini. Rekod akan **hilang** jika anda *Clear storage/data* Chrome atau laman ini, nyahpasang Chrome, reset telefon, atau telefon hilang.
+- **Pulihkan / tukar telefon:** pasang aplikasi di telefon baharu (alamat yang sama) → lengkapkan persediaan (apa-apa nombor) → Tetapan → **📂 Pulihkan** → pilih fail `.json` → taip `PULIH`. Fail akan disemak dahulu sebelum data diganti.
+- **Eksport:** Laporan → fail CSV (boleh dibuka terus dengan Excel atau Google Sheets). Laporan → **Cetak** untuk ringkasan bulanan (boleh disimpan sebagai PDF).
 
-### About the PIN (please read)
-The PIN only **hides the app screen** from other people. It does **not encrypt** the data. Someone with full access to an unlocked phone, or to Chrome developer tools, could still read the records. Your phone's own screen lock is the real protection. The PIN is not stored in backups. If you forget it, the only way back in is to clear the site's data and restore from a backup.
-
----
-
-## 6. Update the app without losing records
-
-Records are stored separately from the app files, so updates never delete them.
-
-1. **Make a backup first** (just in case).
-2. In the new version, open `sw.js` and change `const CACHE_VERSION = 'agl-v1.0.0';` to a new value (for example `'agl-v1.0.1'`). Also change `APP_VERSION` in `js/app.js`.
-3. Upload the changed files to the **same** repository (GitHub: **Add file → Upload files → Commit**) or redeploy the same Cloudflare project.
-4. Next time the app is opened online, a gold bar appears: **"Versi baharu tersedia"**. Tap it to switch to the new version. Your data stays.
-5. **Never** change the website address and never delete the repository. If you must move, back up first and restore at the new address.
-
-Developers: database schema changes must only *add* stores, inside a new `if (e.oldVersion < N)` block in `js/db.js`.
+### Tentang PIN (sila baca)
+PIN hanya **menyembunyikan paparan aplikasi** daripada orang lain. Ia **tidak menyulitkan (encrypt)** data. Sesiapa yang ada akses penuh kepada telefon yang tidak berkunci masih boleh membaca rekod. Gunakan kunci skrin telefon untuk perlindungan sebenar. PIN tidak disimpan dalam sandaran. Jika lupa PIN, satu-satunya cara ialah kosongkan data laman ini dan pulihkan daripada fail sandaran.
 
 ---
 
-## 7. How the numbers work (for reference)
+## 5. Kemas kini aplikasi tanpa kehilangan rekod
 
-- **Lebihan Tunai** = sales − business cash expenses. It is labelled this way because it is not always the exact accounting profit (stock can carry over between weeks).
-- **Optional inventory** (Tetapan → Inventori): enter the stock value at month end. Laporan then shows the cost of goods sold (COGS) and an *estimated* real profit. Equipment is excluded as an asset, and uncategorised purchases count as stock.
-- All money is calculated in whole sen, so there are no rounding errors. Percentage splits use largest-remainder rounding and always add up exactly.
-- If a week makes a loss, nothing is distributed and the unrecovered capital is carried into the next week. Tabung Salam is **never** used automatically to cover losses.
-- Editing a week that was already confirmed shows a warning in Tabung. You can **Batal** (undo) the latest allocation and confirm it again.
-- Changes to the percentages apply only to future allocations. Confirmed weeks keep their original split.
-- Week = Monday–Sunday, time zone Asia/Kuala_Lumpur. Missing days count as "Belum direkod", not as holidays, and are excluded from the daily average.
-- Days before the setup date are not counted as "Belum direkod".
+Rekod disimpan berasingan daripada fail aplikasi, jadi kemas kini tidak memadam rekod.
 
-## 8. Testing that was done
+1. **Buat sandaran dahulu** (sebagai langkah berjaga-jaga).
+2. Dalam repository `agl`, pergi ke **Add file → Upload files**, seret masuk fail baharu, kemudian **Commit changes**. Fail dengan nama sama akan diganti secara automatik.
+3. Tunggu 5–10 minit. Kali seterusnya aplikasi dibuka dengan internet, bar emas **"Versi baharu tersedia"** akan muncul. Tekan bar itu untuk tukar ke versi baharu. Data anda kekal.
+4. **Jangan** tukar alamat laman dan **jangan** padam repository. Jika terpaksa berpindah, buat sandaran dahulu dan pulihkan di alamat baharu.
+5. Semak versi di **Tetapan → bawah sekali** (versi semasa: **v1.1.0**).
 
-- `tests/finance.test.mjs`: **114 finance checks**, including custom tabung. These cover the spec example, losses, insufficient capital, carry-forward of unrecovered capital, zero sales, holidays and flexible days, editing and deleting, duplicate allocation prevention, percentage changes, withdrawals, owner capital, fixed monthly expenses, inventory, backup validation and back-dated records.
-- An automated browser test on an Android-size screen (412×915 and 360px): **43 checks**. These cover setup, sales entry, purchases, duplicate warning, withdrawals, Salam lock, calendar, allocation confirm/undo, persistence after reopening, **offline use**, CSV export, backup → wipe → restore, a tampered backup being rejected, PIN lock, the demo load/clear, dark mode and no JavaScript errors.
+---
+
+## 6. Cara nombor dikira (rujukan)
+
+- **Lebihan Tunai** = jualan − belanja tunai perniagaan. Ia bukan semestinya untung bersih perakaunan sebenar, kerana stok boleh berbaki ke minggu berikutnya.
+- **Inventori (pilihan)** (Tetapan → Inventori): masukkan nilai stok akhir bulan. Laporan akan menunjukkan kos barang dijual (COGS) dan *anggaran* untung sebenar. Peralatan tidak ditolak kerana ia aset. Belian tanpa kategori dianggap stok.
+- Semua wang dikira dalam sen, jadi tiada ralat bundar. Pembahagian peratus sentiasa tepat sama dengan jumlah asal.
+- Jika rugi pada minggu tertentu, tiada wang diagih, dan modal yang belum pulih dibawa ke minggu berikutnya. Tabung Salam (dan tabung berkunci lain) **tidak pernah** digunakan secara automatik untuk menampung kerugian.
+- Jika rekod minggu yang sudah disahkan diubah, aplikasi akan beri amaran di tab Tabung. Anda boleh **Batal** agihan terkini dan sahkan semula.
+- Perubahan peratus hanya terpakai untuk agihan akan datang. Minggu yang sudah disahkan kekal dengan peratus asal.
+- Seminggu = Isnin hingga Ahad, waktu Malaysia (Asia/Kuala_Lumpur). Hari tanpa rekod dikira "Belum direkod", bukan cuti, dan tidak dimasukkan dalam purata jualan sehari.
+- Hari sebelum tarikh mula guna tidak dikira sebagai "Belum direkod".
+
+---
+
+## 7. Ujian yang telah dibuat
+
+- **114 semakan pengiraan kewangan**: contoh dalam spesifikasi, kerugian, modal tidak mencukupi, modal belum pulih dibawa ke minggu depan, jualan RM0, hari cuti & hari niaga fleksibel, edit & padam, halangan agihan berganda, perubahan peratus, pengeluaran, modal pemilik, belanja bulanan tetap, inventori, pengesahan sandaran, rekod bertarikh lampau dan tabung tambahan.
+- **63 semakan dalam pelayar** pada saiz skrin telefon Android: persediaan, rekod jualan, belian, amaran rekod berganda, pengeluaran, kunci Tabung Salam, kalendar, sahkan/batal agihan, data kekal selepas aplikasi ditutup, **guna tanpa internet**, eksport CSV, sandaran → padam → pulih, sandaran rosak ditolak, kunci PIN, data demo, mod gelap, tambah/kunci/arkib tabung baharu, dan tiada ralat aplikasi.
