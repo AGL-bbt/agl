@@ -4,11 +4,11 @@
  * The service worker only caches app files. Your financial records live in
  * IndexedDB and are NEVER touched by updates.
  */
-const CACHE_VERSION = 'agl-v1.0.0';
+const CACHE_VERSION = 'agl-v1.0.1';
 const APP_FILES = [
-  './', './index.html', './manifest.webmanifest', './css/style.css',
-  './js/app.js', './js/finance.js', './js/db.js', './js/charts.js',
-  './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png', './icons/apple-touch-icon.png'
+  './', './index.html', './manifest.webmanifest', './style.css',
+  './app.js', './finance.js', './db.js', './charts.js',
+  './icon-192.png', './icon-512.png', './icon-maskable-512.png', './apple-touch-icon.png'
 ];
 
 self.addEventListener('install', e => {
