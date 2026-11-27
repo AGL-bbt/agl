@@ -332,3 +332,18 @@ h4.sub { margin: 16px 2px 8px; font-size: .95rem; }
   .qa button { font-size: .66rem; } .fund b { font-size: .9rem; } .kpi b { font-size: 1rem; }
 }
 @media (min-width: 700px) { #nav { max-width: 640px; margin: 0 auto; border-radius: 20px 20px 0 0; } }
+
+/* ---------- Custom tabung (dynamic colours) ---------- */
+.fund.dyn { background: linear-gradient(140deg, var(--fc), color-mix(in srgb, var(--fc) 72%, #000)); color: var(--ft, #fff); }
+.fd-card.dyn { background: linear-gradient(140deg, var(--fc), color-mix(in srgb, var(--fc) 60%, #000)); color: var(--ft, #fff); }
+.seg.funds3 { overflow-x: auto; scrollbar-width: none; }
+.seg.funds3::-webkit-scrollbar { display: none; }
+.seg.funds3 button { flex: 1 0 auto; white-space: nowrap; padding: 10px 12px; }
+.seg.funds3 button.on { background: var(--fc); color: var(--ft, #fff); }
+.colors { display: flex; flex-wrap: wrap; gap: 10px; margin: 4px 0 6px; }
+.colors .sw { width: 38px; height: 38px; border-radius: 50%; border: 3px solid transparent; box-shadow: 0 0 0 1px var(--line); }
+.colors .sw.on { border-color: var(--card); box-shadow: 0 0 0 3px var(--text); }
+.toggle { margin: 14px 2px 4px; }
+.toggle.sub { margin-left: 30px; font-size: .86rem; font-weight: 500; }
+.toggle[hidden] { display: none; }
+.fd-card .row2 .btn.light { background: rgba(255,255,255,.92); color: #2A1712; }

@@ -6,13 +6,13 @@ import * as F from './finance.js';
 import * as DB from './db.js';
 import { barChart, lineChart, donut, initChartTips } from './charts.js';
 
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.1.0';
 
 /* ================================================================== */
 /* State & helpers                                                     */
 /* ================================================================== */
 const S = { settings: F.defaultSettings(), days: [], txns: [], allocations: [], stock: [] };
-const ui = { view: 'utama', calMonth: null, repMode: 'bulan', repMonth: null, repYear: null, fund: 'SUBUH', expTab: 'kos', wFund: 'SUBUH', busy: false, locked: false, hiddenAt: 0 };
+const ui = { view: 'utama', calMonth: null, repMode: 'bulan', repMonth: null, repYear: null, fund: 'SUBUH', newColor: null, expTab: 'kos', wFund: 'SUBUH', busy: false, locked: false, hiddenAt: 0 };
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -22,7 +22,18 @@ const fd = d => F.fmtDate(d, S.settings.dateFormat);
 const fdl = d => `${F.DAY_NAMES[F.dow(d)]}, ${F.fmtDate(d, 'long')}`;
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id' + Date.now().toString(36) + Math.random().toString(36).slice(2));
 const nowIso = () => new Date().toISOString();
-const COLORS = { SUBUH: '#2563EB', SALAM: '#16A34A', AGL: '#D4A017', red: '#9B1B1B', grey: '#9CA3AF', orange: '#F59E0B' };
+const COLORS = { red: '#9B1B1B', grey: '#9CA3AF', orange: '#F59E0B', SALAM: '#16A34A', AGL: '#D4A017' };
+/* ---------- fund helpers (any number of tabung) ---------- */
+const FL = opts => F.fundList(S, opts);
+const FI = id => F.fundInfo(S, id);
+const FN = id => F.fundName(S, id);
+const FC = id => FI(id).color || '#64748B';
+const short = id => FN(id).replace(/^Tabung\s+/i, '');
+const fvars = id => `--fc:${FC(id)};--ft:${id === 'AGL' ? '#2B1700' : '#fff'}`;
+const lockIc = id => FI(id).locked ? ' ' + ICON.lock : '';
+const dot = id => `<span class="dot" style="background:${FC(id)}"></span>`;
+const fundsCols = n => `grid-template-columns:repeat(${n <= 3 ? n : 2},minmax(0,1fr))`;
+const pctOk = () => F.validatePct(S.settings.pct, F.fundIds(S)).ok;
 const ICON = {
   lock: '<svg viewBox="0 0 24 24" class="ic"><path d="M7 10V7a5 5 0 0 1 10 0v3" fill="none" stroke="currentColor" stroke-width="2"/><rect x="4" y="10" width="16" height="11" rx="2.5" fill="currentColor"/></svg>',
   home: '<svg viewBox="0 0 24 24"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" fill="currentColor"/></svg>',
@@ -103,8 +114,7 @@ async function putStock(r) { await DB.write([{ store: 'stock', put: r }]); S.sto
 async function loadState() {
   const all = await DB.loadAll();
   const kv = Object.fromEntries(all.kv.map(r => [r.key, r.value]));
-  S.settings = { ...F.defaultSettings(), ...(kv.settings || {}) };
-  S.settings.pct = { ...F.defaultSettings().pct, ...(S.settings.pct || {}) };
+  S.settings = F.normalizeSettings(kv.settings || {});
   S.days = all.days; S.txns = all.txns; S.allocations = all.allocations; S.stock = all.stock;
 }
 
@@ -205,6 +215,7 @@ function viewUtama() {
   if (bal.AGL < s.minCapital) alerts.push(`<div class="alert red">${ICON.warn} <div><b>Modal perniagaan tidak mencukupi.</b><br>Tabung AGL ${rm(bal.AGL)} — minimum ${rm(s.minCapital)}. Kurang <b>${rm(s.minCapital - bal.AGL)}</b>.</div></div>`);
   if (ready.length) alerts.push(`<button class="alert gold" data-act="go" data-arg="tabung">🗓️ <div><b>${ready.length} agihan mingguan menunggu pengesahan.</b><br>Tekan untuk semak & sahkan.</div></button>`);
   if (backupDue()) alerts.push(`<button class="alert blue" data-act="backup">💾 <div><b>Masa untuk buat sandaran data.</b><br>${s.lastBackup ? 'Sandaran terakhir: ' + fd(s.lastBackup.slice(0, 10)) : 'Belum pernah buat sandaran.'} Tekan untuk sandaran sekarang.</div></button>`);
+  if (!pctOk()) alerts.push(`<button class="alert red" data-act="go" data-arg="tetapan">${ICON.warn} <div><b>Peratus agihan tabung tidak berjumlah 100%.</b><br>Agihan mingguan tidak boleh disahkan. Tekan untuk betulkan di Tetapan.</div></button>`);
   if (s.demo) alerts.push(`<div class="alert grey">🧪 <div>Anda sedang menggunakan <b>data demo</b>. Kosongkan di Tetapan sebelum guna sebenar.</div></div>`);
 
   let todayCard;
@@ -248,14 +259,10 @@ function viewUtama() {
   </div>
 
   <h2 class="sec">Tabung</h2>
-  <div class="funds">
-    ${fundMini('SUBUH', bal.SUBUH)}${fundMini('SALAM', bal.SALAM)}${fundMini('AGL', bal.AGL)}
-  </div>
+  <div class="funds" style="${fundsCols(FL().length)}">${FL().map(f => fundMini(f.id, bal[f.id])).join('')}</div>
   <div class="card pend" data-act="go" data-arg="tabung">
     <div class="card-h"><b>Agihan belum disahkan</b><span class="pill">${proj.list.length} minggu</span></div>
-    <div class="pend-row"><span class="dot subuh"></span>Subuh<b>${rm(proj.totals.SUBUH)}</b></div>
-    <div class="pend-row"><span class="dot salam"></span>Salam<b>${rm(proj.totals.SALAM)}</b></div>
-    <div class="pend-row"><span class="dot agl"></span>AGL (modal + simpanan)<b>${rm(proj.totals.AGL)}</b></div>
+    ${FL().map(f => `<div class="pend-row">${dot(f.id)}${esc(short(f.id))}${f.id === 'AGL' ? ' (modal + simpanan)' : ''}<b>${rm(proj.totals.funds[f.id] || 0)}</b></div>`).join('')}
     <div class="small muted">Tunai jualan belum diagih: <b>${rm(F.pendingCash(S))}</b>${est ? ' · termasuk anggaran minggu semasa' : ''}</div>
   </div>
 
@@ -271,9 +278,8 @@ function viewUtama() {
   <p class="foot">Data disimpan dalam telefon ini sahaja · v${APP_VERSION}</p>`;
 }
 const kpi = (l, v, sub = '', cls = '') => `<div class="kpi ${cls}"><span>${esc(l)}</span><b>${v}</b><small>${esc(sub)}</small></div>`;
-function fundMini(f, bal) {
-  const lock = f === 'SALAM' ? ICON.lock : '';
-  return `<button class="fund ${f.toLowerCase()}" data-act="fund" data-arg="${f}"><span>${F.FUND_NAMES[f]} ${lock}</span><b>${rm(bal)}</b></button>`;
+function fundMini(id, bal) {
+  return `<button class="fund ${id === 'AGL' ? 'agl' : 'dyn'}" style="${fvars(id)}" data-act="fund" data-arg="${id}"><span>${esc(FN(id))}${lockIc(id)}</span><b>${rm(bal || 0)}</b></button>`;
 }
 function backupDue() {
   const s = S.settings, t = T();
@@ -347,7 +353,7 @@ function expSheet({ date = T(), edit = null, tab = null } = {}) {
 }
 
 async function deleteTxnFlow(t) {
-  const label = { expense: 'Belian', capital_in: 'Tambahan modal', capital_out: 'Pengeluaran modal', withdraw: 'Pengeluaran', opening: 'Baki permulaan' }[t.type];
+  const label = { expense: 'Belian', capital_in: 'Tambahan modal', capital_out: 'Pengeluaran modal', withdraw: 'Pengeluaran', deposit: 'Simpanan manual', opening: 'Baki permulaan' }[t.type];
   if (!await ask({ title: 'Padam rekod?', msg: `${label} ${rm(t.amount)} pada ${fd(t.date)} akan dipadam dan semua baki dikira semula.`, ok: 'Padam', danger: true })) return false;
   if (t.type === 'withdraw' || t.type === 'capital_out') { /* restoring balance is always safe */ }
   await delTxn(t.id); toast('Rekod dipadam'); return true;
@@ -355,16 +361,18 @@ async function deleteTxnFlow(t) {
 
 function wSheet(fund = null) {
   if (fund) ui.wFund = fund;
-  const f0 = ui.wFund, bal = F.fundBalances(S), s = S.settings;
-  const locked = f0 === 'SALAM' && !s.salamWithdrawEnabled;
-  const tabs = F.FUNDS.map(f => `<button class="${f0 === f ? 'on' : ''} ${f.toLowerCase()}" data-act="wFund" data-arg="${f}">${f === 'AGL' ? 'Modal AGL' : F.FUND_NAMES[f].replace('Tabung ', '')}${f === 'SALAM' ? ' ' + ICON.lock : ''}</button>`).join('');
+  if (!FL().some(f => f.id === ui.wFund)) ui.wFund = FL()[0].id;
+  const f0 = ui.wFund, fi = FI(f0), bal = F.fundBalances(S);
+  const locked = fi.locked && !fi.withdrawEnabled;
+  const needReason = !!fi.locked;
+  const tabs = FL().map(f => `<button class="${f0 === f.id ? 'on' : ''}" style="${fvars(f.id)}" data-act="wFund" data-arg="${f.id}">${f.id === 'AGL' ? 'Modal AGL' : esc(short(f.id))}${lockIc(f.id)}</button>`).join('');
   const body = locked
-    ? `<div class="locked">${ICON.lock}<h4>Tabung Salam dikunci</h4><p>Tabung Salam ialah simpanan kekal yang tidak boleh diusik. Pengeluaran dimatikan.</p><p class="small muted">Untuk kecemasan sahaja: Tetapan → Tabung Salam → benarkan pengeluaran kecemasan.</p></div>`
+    ? `<div class="locked" style="color:${FC(f0)}">${ICON.lock}<h4>${esc(fi.name)} dikunci</h4><p class="muted">${esc(fi.purpose || 'Simpanan kekal')}. Pengeluaran dimatikan.</p><p class="small muted">Untuk kecemasan sahaja: Tetapan → Senarai Tabung → ${esc(fi.name)} → benarkan pengeluaran kecemasan.</p></div>`
     : `<form id="wf" autocomplete="off">
-        <div class="cur">Baki ${F.FUND_NAMES[f0]}: <b>${rm(bal[f0])}</b></div>
+        <div class="cur">Baki ${esc(fi.name)}: <b>${rm(bal[f0] || 0)}</b></div>
         <label class="fl">Tarikh<input type="date" name="date" class="inp" value="${T()}" max="${T()}" required></label>
         <label class="fl">Jumlah pengeluaran</label>${moneyInput('amt')}
-        <label class="fl">Sebab ${f0 === 'SALAM' ? '<span class="req">(wajib)</span>' : '<span class="muted">(pilihan)</span>'}<input name="reason" class="inp" maxlength="100" placeholder="${f0 === 'SUBUH' ? 'cth: barang dapur, yuran sekolah' : f0 === 'AGL' ? 'cth: ambil sebahagian modal' : 'cth: kecemasan perubatan'}"></label>
+        <label class="fl">Sebab ${needReason ? '<span class="req">(wajib)</span>' : '<span class="muted">(pilihan)</span>'}<input name="reason" class="inp" maxlength="100" placeholder="${f0 === 'AGL' ? 'cth: ambil sebahagian modal' : needReason ? 'cth: kecemasan perubatan' : 'cth: barang dapur, yuran sekolah'}"></label>
         <div class="note-box">${f0 === 'AGL' ? 'Pengeluaran modal <b>bukan</b> belanja perniagaan dan tidak akan dipulihkan secara automatik.' : 'Aplikasi ini hanya merekod. Ia tidak memindahkan wang sebenar.'}</div>
         <button class="btn primary big-btn full" type="submit">Simpan Pengeluaran</button></form>`;
   openSheet(`<h3>Pengeluaran</h3><div class="seg funds3">${tabs}</div>${body}`, p => {
@@ -373,14 +381,34 @@ function wSheet(fund = null) {
     f.onsubmit = e => { e.preventDefault(); guarded(async () => {
       const amount = readMoney(f, 'amt'); const d = f.date.value; const reason = f.reason.value.trim();
       if (!F.isValidDate(d) || d > T()) throw new Error('Tarikh tidak sah.');
-      const b = F.fundBalances(S)[f0];
-      if (amount > b) throw new Error(`Jumlah melebihi baki ${F.FUND_NAMES[f0]} (${rm(b)}).`);
-      if (f0 === 'SALAM') {
-        if (!reason) throw new Error('Sebab wajib diisi untuk pengeluaran Tabung Salam.');
-        if (!await ask({ title: 'Pengeluaran kecemasan Tabung Salam', msg: `Anda akan mengeluarkan ${rm(amount)} daripada simpanan kekal. Sebab: "${reason}".`, ok: 'Sahkan Pengeluaran', danger: true, typeWord: 'KELUAR' })) return;
-      } else if (!await ask({ title: 'Sahkan pengeluaran?', msg: `${rm(amount)} daripada ${F.FUND_NAMES[f0]} pada ${fd(d)}.`, ok: 'Sahkan' })) return;
+      const b = F.fundBalances(S)[f0] || 0;
+      if (amount > b) throw new Error(`Jumlah melebihi baki ${fi.name} (${rm(b)}).`);
+      if (needReason) {
+        if (!reason) throw new Error(`Sebab wajib diisi untuk pengeluaran ${fi.name}.`);
+        if (!await ask({ title: `Pengeluaran kecemasan ${fi.name}`, msg: `Anda akan mengeluarkan ${rm(amount)} daripada simpanan yang dikunci. Sebab: "${reason}".`, ok: 'Sahkan Pengeluaran', danger: true, typeWord: 'KELUAR' })) return;
+      } else if (!await ask({ title: 'Sahkan pengeluaran?', msg: `${rm(amount)} daripada ${fi.name} pada ${fd(d)}.`, ok: 'Sahkan' })) return;
       await putTxn({ id: uid(), type: f0 === 'AGL' ? 'capital_out' : 'withdraw', fund: f0, date: d, amount, reason, createdAt: nowIso() });
       toast(`✅ Pengeluaran ${rm(amount)} direkod`, 'ok'); closeSheet(); render();
+    }); };
+  });
+}
+
+/** Manual saving into a (non-AGL) fund, e.g. money added outside the weekly allocation. */
+function depositSheet(id) {
+  const fi = FI(id);
+  openSheet(`<h3>Tambah Simpanan</h3><p class="muted">${dot(id)}${esc(fi.name)} · baki ${rm(F.fundBalances(S)[id] || 0)}</p>
+    <form id="dpf" autocomplete="off">
+      <label class="fl">Tarikh<input type="date" name="date" class="inp" value="${T()}" max="${T()}" required></label>
+      <label class="fl">Jumlah</label>${moneyInput('amt')}
+      <label class="fl">Catatan <span class="muted">(pilihan)</span><input name="note" class="inp" maxlength="80" placeholder="cth: duit tambahan dari gaji"></label>
+      <div class="note-box small">Untuk wang yang dimasukkan sendiri (bukan dari jualan). Bahagian mingguan daripada jualan dimasukkan automatik melalui Agihan Mingguan.</div>
+      <button class="btn primary big-btn full">Simpan</button></form>`, p => {
+    const f = $('#dpf', p); setTimeout(() => f.amt.focus(), 250);
+    f.onsubmit = e => { e.preventDefault(); guarded(async () => {
+      const amount = readMoney(f, 'amt'); const d = f.date.value;
+      if (!F.isValidDate(d) || d > T()) throw new Error('Tarikh tidak sah.');
+      await putTxn({ id: uid(), type: 'deposit', fund: id, date: d, amount, note: f.note.value.trim(), createdAt: nowIso() });
+      toast(`✅ ${rm(amount)} dimasukkan ke ${fi.name}`, 'ok'); closeSheet(); render();
     }); };
   });
 }
@@ -412,8 +440,9 @@ function txnRow(t) {
     expense: ['Belian', t.category || 'Tanpa kategori', -t.amount, 'b'],
     capital_in: ['Tambah modal', 'Tabung AGL', t.amount, 'g'],
     capital_out: ['Keluar modal', 'Tabung AGL' + (t.reason ? ' · ' + t.reason : ''), -t.amount, 'r'],
-    withdraw: ['Pengeluaran', F.FUND_NAMES[t.fund] + (t.reason ? ' · ' + t.reason : ''), -t.amount, 'r'],
-    opening: ['Baki permulaan', F.FUND_NAMES[t.fund], t.amount, 'g']
+    withdraw: ['Pengeluaran', FN(t.fund) + (t.reason ? ' · ' + t.reason : ''), -t.amount, 'r'],
+    deposit: ['Simpanan manual', FN(t.fund), t.amount, 'g'],
+    opening: ['Baki permulaan', FN(t.fund), t.amount, 'g']
   }[t.type];
   return `<div class="li" data-act="editTxn" data-arg="${esc(t.id)}"><div><b>${map[0]}</b><small>${fd(t.date)} · ${esc(map[1])}${t.note ? ' · ' + esc(t.note) : ''}</small></div><span class="amt ${map[3]}">${rm(map[2], { sign: true })}</span></div>`;
 }
@@ -466,6 +495,7 @@ function viewTabung() {
   const proj = F.projectPending(S, t);
   const orphans = F.orphanWeeks(S, t);
   const latest = F.latestAllocation(S);
+  if (!F.fundList(S, { all: true }).some(f => f.id === ui.fund)) ui.fund = FL()[0].id;
   const hist = [...S.allocations].sort((a, b) => b.weekId.localeCompare(a.weekId)).slice(0, 10);
 
   const pendHtml = proj.list.length ? proj.list.map((a, i) => `
@@ -478,28 +508,32 @@ function viewTabung() {
 
   const histHtml = hist.length ? hist.map(a => {
     const dr = F.allocationDrift(S, a);
-    return `<div class="li col"><div class="li-top"><div><b>${fd(a.start)} – ${fd(a.end)}</b><small>Disahkan ${fd(a.confirmedAt.slice(0, 10))} · ${a.pct.SUBUH}/${a.pct.SALAM}/${a.pct.AGL}%</small></div>
+    const inflow = F.allocInflow(a);
+    return `<div class="li col"><div class="li-top"><div><b>${fd(a.start)} – ${fd(a.end)}</b><small>Disahkan ${fd(a.confirmedAt.slice(0, 10))} · ${Object.entries(a.pct).map(([k, v]) => `${short(k)} ${v}%`).join(' / ')}</small></div>
       ${latest && latest.weekId === a.weekId ? `<button class="btn tiny danger-o" data-act="allocUndo" data-arg="${a.weekId}">Batal</button>` : ''}</div>
-      <div class="hist-g"><span class="subuh-t">Subuh ${rm(a.toSubuh)}</span><span class="salam-t">Salam ${rm(a.toSalam)}</span><span class="agl-t">AGL ${rm(a.totalToAGL)}</span></div>
+      <div class="hist-g">${Object.keys(inflow).map(k => `<span style="color:${FC(k)};font-weight:700">${esc(short(k))} ${rm(inflow[k])}</span>`).join('')}</div>
       ${dr.changed ? `<div class="alert red small">${ICON.warn}<div>Rekod minggu ini berubah selepas disahkan (jualan ${rm(dr.salesDiff, { sign: true })}, belanja ${rm(dr.expDiff, { sign: true })}). ${latest.weekId === a.weekId ? 'Tekan Batal dan sahkan semula untuk kira semula.' : 'Batalkan agihan minggu-minggu kemudian dahulu jika mahu kira semula.'}</div></div>` : ''}
     </div>`;
   }).join('') : '<p class="muted small">Belum ada agihan disahkan.</p>';
 
   return `
-  <div class="funds big">${fundMini('SUBUH', bal.SUBUH)}${fundMini('SALAM', bal.SALAM)}${fundMini('AGL', bal.AGL)}</div>
+  <div class="funds big" style="${fundsCols(FL().length)}">${FL().map(f => fundMini(f.id, bal[f.id])).join('')}</div>
   <h2 class="sec">Agihan Mingguan</h2>
-  <p class="small muted">Aturan: (1) pulihkan modal yang digunakan, (2) pastikan Tabung AGL cukup modal minimum, (3) hanya baki positif diagih ${s.pct.SUBUH}% Subuh / ${s.pct.SALAM}% Salam / ${s.pct.AGL}% AGL.</p>
+  <p class="small muted">Aturan: (1) pulihkan modal yang digunakan, (2) pastikan Tabung AGL cukup modal minimum, (3) hanya baki positif diagih ${FL().map(f => `${s.pct[f.id] || 0}% ${esc(short(f.id))}`).join(' / ')}.</p>
+  ${pctOk() ? '' : `<div class="alert red">${ICON.warn}<div>Peratus agihan tidak berjumlah 100%. Betulkan di Tetapan sebelum mengesahkan agihan.</div></div>`}
   ${orphans.length ? `<div class="alert red">${ICON.warn}<div><b>Rekod lewat dikesan</b> untuk minggu ${orphans.map(fd).join(', ')} (sebelum agihan terakhir). Ia mengubah baki tetapi tidak termasuk dalam agihan. Batalkan agihan minggu kemudian jika mahu ia diagih semula.</div></div>` : ''}
   <div class="card">${pendHtml}</div>
-  <div class="seg funds3">${F.FUNDS.map(f => `<button class="${ui.fund === f ? 'on' : ''} ${f.toLowerCase()}" data-act="fund" data-arg="${f}">${F.FUND_NAMES[f].replace('Tabung ', '')}${f === 'SALAM' ? ' ' + ICON.lock : ''}</button>`).join('')}</div>
+  <div class="seg funds3">${FL().map(f => `<button class="${ui.fund === f.id ? 'on' : ''}" style="${fvars(f.id)}" data-act="fund" data-arg="${f.id}">${esc(short(f.id))}${lockIc(f.id)}</button>`).join('')}</div>
   ${fundDetail(ui.fund, bal, latest)}
   <h2 class="sec">Sejarah Agihan</h2>
   <div class="card list">${histHtml}</div>`;
 }
 
 function allocBar(a) {
-  const parts = [['Pemulihan modal', a.recovery, 'agl2'], ['Tambah modal min.', a.topup, 'agl2'], ['Subuh', a.toSubuh, 'subuh'], ['Salam', a.toSalam, 'salam'], ['AGL simpanan', a.toAGL, 'agl']];
-  return parts.filter(p => p[1]).map(p => `<div class="ab"><span><i class="dot ${p[2]}"></i>${p[0]}</span><b>${rm(p[1])}</b></div>`).join('') || '<div class="ab muted">Tiada wang untuk diagih.</div>';
+  const to = F.allocTo(a);
+  const parts = [['Pemulihan modal → AGL', a.recovery, '#8a6a12'], ['Tambah modal min. → AGL', a.topup, '#8a6a12'],
+    ...Object.keys(to).map(k => [k === 'AGL' ? 'AGL simpanan' : short(k), to[k], FC(k)])];
+  return parts.filter(p => p[1]).map(p => `<div class="ab"><span><i class="dot" style="background:${p[2]}"></i>${esc(p[0])}</span><b>${rm(p[1])}</b></div>`).join('') || '<div class="ab muted">Tiada wang untuk diagih.</div>';
 }
 
 function fundDetail(f, bal, latest) {
@@ -507,17 +541,16 @@ function fundDetail(f, bal, latest) {
   const hist = F.fundHistory(S, f).slice(0, 40);
   const histHtml = hist.length ? hist.map(h => `<div class="li"${h.id ? ` data-act="editTxn" data-arg="${esc(h.id)}"` : ''}><div><b>${esc(h.label)}</b><small>${fd(h.date)}</small></div><span class="amt ${h.amount < 0 ? 'r' : 'g'}">${rm(h.amount, { sign: true })}</span></div>`).join('') : '<p class="muted small">Tiada transaksi.</p>';
   let top = '';
-  if (f === 'SUBUH') {
-    top = `<div class="fd-card subuh"><span>Tabung Subuh · Perbelanjaan keluarga & rumah</span><b>${rm(bal.SUBUH)}</b>
-      <div class="fd-g"><div><small>Jumlah sumbangan</small>${rm(F.fundContributed(S, 'SUBUH'))}</div><div><small>Jumlah pengeluaran</small>${rm(F.fundWithdrawn(S, 'SUBUH'))}</div></div>
-      <button class="btn light full" data-act="wSheet" data-arg="SUBUH">Rekod Pengeluaran</button></div>`;
-  } else if (f === 'SALAM') {
-    const tgt = s.salamTarget || 0, pc = tgt ? Math.min(100, Math.round(bal.SALAM / tgt * 1000) / 10) : 0;
-    top = `<div class="fd-card salam"><span>${ICON.lock} Tabung Salam · Simpanan kekal (jangan diusik)</span><b>${rm(bal.SALAM)}</b>
-      <div class="fd-g"><div><small>Jumlah simpanan terkumpul</small>${rm(F.fundContributed(S, 'SALAM'))}</div><div><small>Sasaran</small>${tgt ? rm(tgt) : '<span data-act="go" data-arg="tetapan" class="link">Tetapkan</span>'}</div></div>
-      ${tgt ? `<div class="prog"><i style="width:${pc}%"></i></div><small>${pc}% daripada sasaran${bal.SALAM < tgt ? ' · baki ' + rm(tgt - bal.SALAM) : ' · 🎉 Sasaran tercapai!'}</small>` : ''}
-      <div class="lockline">${s.salamWithdrawEnabled ? '⚠️ Pengeluaran kecemasan DIBENARKAN (perlu sebab & pengesahan)' : ICON.lock + ' Pengeluaran dimatikan. Tidak digunakan untuk menampung kerugian.'}</div>
-      ${s.salamWithdrawEnabled ? '<button class="btn light full" data-act="wSheet" data-arg="SALAM">Pengeluaran Kecemasan</button>' : ''}</div>`;
+  if (f !== 'AGL') {
+    const fi = FI(f), b = bal[f] || 0, tgt = fi.target || 0, pc = tgt ? Math.min(100, Math.round(b / tgt * 1000) / 10) : 0;
+    const canW = !fi.locked || fi.withdrawEnabled;
+    top = `<div class="fd-card dyn" style="${fvars(f)}"><span>${fi.locked ? ICON.lock + ' ' : ''}${esc(fi.name)}${fi.purpose ? ' · ' + esc(fi.purpose) : ''}</span><b>${rm(b)}</b>
+      <div class="fd-g"><div><small>Jumlah sumbangan</small>${rm(F.fundContributed(S, f))}</div><div><small>Jumlah pengeluaran</small>${rm(F.fundWithdrawn(S, f))}</div>
+      <div><small>Peratus agihan</small>${S.settings.pct[f] || 0}%</div><div><small>Sasaran</small>${tgt ? rm(tgt) : `<span data-act="fundEdit" data-arg="${f}" class="link" style="color:#fff">Tetapkan</span>`}</div></div>
+      ${tgt ? `<div class="prog"><i style="width:${pc}%"></i></div><small>${pc}% daripada sasaran${b < tgt ? ' · baki ' + rm(tgt - b) : ' · 🎉 Sasaran tercapai!'}</small>` : ''}
+      ${fi.locked ? `<div class="lockline">${fi.withdrawEnabled ? '⚠️ Pengeluaran kecemasan DIBENARKAN (perlu sebab & pengesahan)' : ICON.lock + ' Simpanan dikunci. Pengeluaran dimatikan dan tidak digunakan untuk menampung kerugian.'}</div>` : ''}
+      ${fi.archived ? '<div class="lockline">Tabung ini diarkibkan — tidak menerima agihan baharu.</div>' : ''}
+      <div class="row2"><button class="btn light" data-act="deposit" data-arg="${f}">+ Tambah Simpanan</button>${canW ? `<button class="btn light" data-act="wSheet" data-arg="${f}">${fi.locked ? 'Pengeluaran Kecemasan' : 'Pengeluaran'}</button>` : `<button class="btn light" data-act="fundEdit" data-arg="${f}">Tetapan tabung</button>`}</div></div>`;
   } else {
     const t = T(), ws = F.weekIdOf(S, t);
     const wkExp = F.expenseTotal(S, ws, F.addDays(ws, 6));
@@ -552,14 +585,12 @@ function allocReview(weekId) {
       ${row('1. Pemulihan modal → Tabung AGL', rm(a.recovery))}
       ${row('2. Tambah ke modal minimum → Tabung AGL', rm(a.topup))}
       ${row('3. Baki untuk diagih', rm(a.distributable), 'strong')}
-      ${row(`&nbsp;&nbsp;• Tabung Subuh (${a.pct.SUBUH}%)`, rm(a.toSubuh), 'subuh-t')}
-      ${row(`&nbsp;&nbsp;• Tabung Salam (${a.pct.SALAM}%)`, rm(a.toSalam), 'salam-t')}
-      ${row(`&nbsp;&nbsp;• Simpanan tambahan AGL (${a.pct.AGL}%)`, rm(a.toAGL), 'agl-t')}
+      ${Object.keys(a.to).map(k => `<div class="rv"><span style="color:${FC(k)};font-weight:700">&nbsp;&nbsp;• ${k === 'AGL' ? 'Simpanan tambahan AGL' : esc(FN(k))} (${a.pct[k]}%)</span><b>${rm(a.to[k])}</b></div>`).join('')}
       ${row('Jumlah dipulangkan/disimpan ke Tabung AGL', rm(a.totalToAGL), 'strong')}
     </div>
     ${a.unrecoveredAfter ? `<div class="alert red small">${ICON.warn}<div>Jualan tidak cukup untuk memulihkan modal. <b>${rm(a.unrecoveredAfter)}</b> akan dibawa ke minggu depan. Tiada agihan keuntungan minggu ini.</div></div>` : ''}
     ${a.shortfallAfter ? `<div class="alert red small">${ICON.warn}<div>Tabung AGL masih kurang <b>${rm(a.shortfallAfter)}</b> daripada modal minimum selepas agihan.</div></div>` : ''}
-    <div class="note-box">Selepas sahkan, <b>pindahkan wang secara manual</b>: ${a.toSubuh ? `${rm(a.toSubuh)} ke Tabung Subuh, ` : ''}${a.toSalam ? `${rm(a.toSalam)} ke Tabung Salam, ` : ''}${rm(a.totalToAGL)} kekal/masuk ke Tabung AGL. Aplikasi tidak memindahkan wang sebenar.</div>
+    <div class="note-box">Selepas sahkan, <b>pindahkan wang secara manual</b>: ${Object.keys(a.to).filter(k => k !== 'AGL' && a.to[k]).map(k => `${rm(a.to[k])} ke ${esc(FN(k))}, `).join('')}${rm(a.totalToAGL)} kekal/masuk ke Tabung AGL. Aplikasi tidak memindahkan wang sebenar.</div>
     <div class="note-box small">Tabung AGL: ${rm(a.aglBefore)} → <b>${rm(a.aglAfter)}</b> (minimum ${rm(a.minCapital)})</div>
     <button class="btn primary big-btn full" id="arOk">Sahkan Agihan</button>`, p => {
     $('#arOk', p).onclick = () => guarded(async () => {
@@ -575,7 +606,8 @@ async function allocUndo(weekId) {
   const latest = F.latestAllocation(S);
   if (latest.weekId !== weekId) { info('Tidak boleh batal', 'Hanya agihan terkini boleh dibatalkan.'); return; }
   const bal = F.fundBalances(S);
-  const neg = (bal.SUBUH - a.toSubuh < 0) || (bal.SALAM - a.toSalam < 0);
+  const inflow = F.allocInflow(a);
+  const neg = Object.keys(inflow).some(k => (bal[k] || 0) - inflow[k] < 0);
   if (!await ask({ title: 'Batalkan agihan?', msg: `Agihan minggu ${fd(a.start)} – ${fd(a.end)} akan dibatalkan dan boleh dikira semula. ${neg ? 'AMARAN: sebahagian wang sudah dikeluarkan — baki tabung akan menjadi negatif.' : ''} Pastikan anda juga pulangkan wang yang telah dipindahkan secara manual.`, ok: 'Batalkan Agihan', danger: true })) return;
   await delAlloc(weekId); toast('Agihan dibatalkan. Anda boleh sahkan semula.'); render();
 }
@@ -605,7 +637,7 @@ function reportMonth(ym) {
   const last6 = Array.from({ length: 6 }, (_, i) => F.addMonths(ym, i - 5));
   const sve = barChart({ labels: last6.map(m => F.MONTH_SHORT[Number(m.slice(5)) - 1]), series: [
     { name: 'Jualan', color: COLORS.red, values: last6.map(m => F.salesInRange(S, F.monthStart(m), F.monthEnd(m))) },
-    { name: 'Belanja', color: COLORS.AGL, values: last6.map(m => F.expenseTotal(S, F.monthStart(m), F.monthEnd(m))) }], fmt });
+    { name: 'Belanja', color: FC('AGL'), values: last6.map(m => F.expenseTotal(S, F.monthStart(m), F.monthEnd(m))) }], fmt });
   const cats = Object.entries(st.byCat).sort((a, b) => b[1] - a[1]);
   const inv = S.settings.inventoryEnabled ? F.inventoryMonth(S, ym) : null;
 
@@ -623,7 +655,7 @@ function reportMonth(ym) {
   <h2 class="sec">Jualan vs belanja (6 bulan)</h2>${sve}
   <h2 class="sec">Tabung bulan ini</h2>
   <div class="card table"><div class="tr th"><span>Tabung</span><span>Masuk</span><span>Keluar</span></div>
-    ${F.FUNDS.map(f => `<div class="tr"><span class="${f.toLowerCase()}-t">${F.FUND_NAMES[f]}</span><span>${rm(flows[f].in)}</span><span>${rm(flows[f].out)}</span></div>`).join('')}</div>
+    ${Object.keys(flows).filter(f => !FI(f).archived || flows[f].in || flows[f].out).map(f => `<div class="tr"><span style="color:${FC(f)};font-weight:700">${esc(FN(f))}</span><span>${rm(flows[f].in)}</span><span>${rm(flows[f].out)}</span></div>`).join('')}</div>
   <h2 class="sec">Belanja ikut kategori</h2>
   <div class="card table">${cats.length ? cats.map(([c, v]) => `<div class="tr two"><span>${esc(c)}</span><span>${rm(v)}</span></div>`).join('') : '<p class="muted small">Tiada belanja.</p>'}</div>
   ${inv ? inventoryBlock(inv) : ''}
@@ -652,24 +684,26 @@ function reportYear(y) {
   const labels = months.map(m => F.MONTH_SHORT[Number(m.slice(5)) - 1]);
   const vm = months.filter(m => F.monthStart(m) <= t), vl = vm.map(m => F.MONTH_SHORT[Number(m.slice(5)) - 1]), vs = stats.slice(0, vm.length);
   const trend = lineChart({ labels: vl, series: [{ name: 'Jualan', color: COLORS.red, values: vs.map(s => s.sales) }, { name: 'Lebihan Tunai', color: COLORS.SALAM, values: vs.map(s => s.surplus) }], fmt, every: vm.length > 6 ? 2 : 1 });
-  const salam = lineChart({ labels: vl, series: [{ name: 'Tabung Salam', color: COLORS.SALAM, values: vm.map(m => F.fundBalances(S, { upto: F.monthEnd(m) < t ? F.monthEnd(m) : t }).SALAM) }], fmt, every: vm.length > 6 ? 2 : 1 });
+  const ends = vm.map(m => F.fundBalances(S, { upto: F.monthEnd(m) < t ? F.monthEnd(m) : t }));
+  const savings = FL().filter(f => f.id !== 'AGL');
+  const salam = lineChart({ labels: vl, series: savings.map(f => ({ name: f.name, color: FC(f.id), values: ends.map(b => b[f.id] || 0) })), fmt, every: vm.length > 6 ? 2 : 1 });
   const weeks = Array.from({ length: 12 }, (_, i) => F.addDays(F.weekIdOf(S, t), (i - 11) * 7));
-  const agl = lineChart({ labels: weeks.map(w => w.slice(8) + '/' + w.slice(5, 7)), series: [{ name: 'Tabung AGL', color: COLORS.AGL, values: weeks.map(w => { const e = F.addDays(w, 6); return F.fundBalances(S, { upto: e < t ? e : t }).AGL; }) }], fmt, every: 3 });
-  const dn = donut({ items: [{ label: 'Tabung Subuh', value: at.toSubuh, color: COLORS.SUBUH }, { label: 'Tabung Salam', value: at.toSalam, color: COLORS.SALAM }, { label: 'Tabung AGL (simpanan)', value: at.toAGL, color: COLORS.AGL }], fmt, center: y });
+  const agl = lineChart({ labels: weeks.map(w => w.slice(8) + '/' + w.slice(5, 7)), series: [{ name: FN('AGL'), color: FC('AGL'), values: weeks.map(w => { const e = F.addDays(w, 6); return F.fundBalances(S, { upto: e < t ? e : t }).AGL; }) }], fmt, every: 3 });
+  const dn = donut({ items: Object.keys(at.to).map(k => ({ label: k === 'AGL' ? FN('AGL') + ' (simpanan)' : FN(k), value: at.to[k], color: FC(k) })), fmt, center: y });
   const wd = F.weekdayStats(S, `${y}-01-01`, `${y}-12-31`);
   const wdChart = barChart({ labels: wd.map(x => F.DAY_SHORT[x.dow]), series: [{ name: 'Purata', color: COLORS.red, values: wd.map(x => x.avg) }], fmt });
 
   return `<div class="cal-nav"><button class="btn icon" data-act="yearMove" data-arg="-1">‹</button><b>${y}</b><button class="btn icon" data-act="yearMove" data-arg="1">›</button></div>
   <div class="kpis">${kpi('Jualan tahunan', rm(tot.sales))}${kpi('Belanja tahunan', rm(tot.expenses))}${kpi('Lebihan Tunai', rm(tot.surplus), '', tot.surplus < 0 ? 'bad' : 'good')}${kpi('Hari berniaga', String(tot.opDays), 'Purata ' + rm(tot.avg))}</div>
   <h2 class="sec">Trend jualan bulanan</h2>${trend}
-  <h2 class="sec">Agihan tiga tabung (${y})</h2>${dn}
-  <h2 class="sec">Pertumbuhan Tabung Salam</h2>${salam}
+  <h2 class="sec">Agihan tabung (${y})</h2>${dn}
+  <h2 class="sec">Pertumbuhan tabung simpanan</h2>${salam}
   <h2 class="sec">Trend modal Tabung AGL (12 minggu)</h2>${agl}
   <h2 class="sec">Purata jualan ikut hari</h2>${wdChart}
   <h2 class="sec">Prestasi bulanan</h2>
   <div class="card table scroll"><div class="tr th five"><span>Bulan</span><span>Jualan</span><span>Belanja</span><span>Lebihan</span><span>Hari</span></div>
   ${stats.map((s, i) => `<div class="tr five"><span>${labels[i]}</span><span>${rm(s.sales)}</span><span>${rm(s.expenses)}</span><span class="${s.surplus < 0 ? 'neg' : ''}">${rm(s.surplus)}</span><span>${s.opDays}</span></div>`).join('')}</div>
-  <div class="card table"><div class="tr two"><span>Jumlah sumbangan Subuh</span><span>${rm(at.toSubuh)}</span></div><div class="tr two"><span>Jumlah sumbangan Salam</span><span>${rm(at.toSalam)}</span></div><div class="tr two"><span>Pemulihan modal AGL</span><span>${rm(at.recovery + at.topup)}</span></div><div class="tr two"><span>Simpanan tambahan AGL</span><span>${rm(at.toAGL)}</span></div></div>`;
+  <div class="card table">${Object.keys(at.to).filter(k => k !== 'AGL').map(k => `<div class="tr two"><span>Jumlah sumbangan ${esc(short(k))}</span><span>${rm(at.to[k])}</span></div>`).join('')}<div class="tr two"><span>Pemulihan modal AGL</span><span>${rm(at.recovery + at.topup)}</span></div><div class="tr two"><span>Simpanan tambahan AGL</span><span>${rm(at.to.AGL || 0)}</span></div></div>`;
 }
 
 function exportBlock() {
@@ -700,13 +734,12 @@ function exportCSV(kind) {
     rows = [['Tarikh', 'Jenis', 'Tabung', 'Kategori', 'Jumlah (RM)', 'Catatan/Sebab']];
     const all = [];
     for (const d of S.days) all.push([d.date, d.status === 'open' ? 'Jualan' : 'Cuti', '', '', d.status === 'open' ? num(d.sales) : '0.00', '']);
-    const tn = { opening: 'Baki permulaan', capital_in: 'Tambah modal', expense: 'Belian/Kos', capital_out: 'Keluar modal', withdraw: 'Pengeluaran' };
-    for (const x of S.txns) all.push([x.date, tn[x.type], F.FUND_NAMES[x.fund] || '', x.category || '', num(x.type === 'opening' || x.type === 'capital_in' ? x.amount : -x.amount), x.note || x.reason || '']);
+    const tn = { opening: 'Baki permulaan', capital_in: 'Tambah modal', expense: 'Belian/Kos', capital_out: 'Keluar modal', withdraw: 'Pengeluaran', deposit: 'Simpanan manual' };
+    for (const x of S.txns) all.push([x.date, tn[x.type], x.fund ? FN(x.fund) : '', x.category || '', num(['opening', 'capital_in', 'deposit'].includes(x.type) ? x.amount : -x.amount), x.note || x.reason || '']);
     for (const a of S.allocations) {
       all.push([a.end, 'Agihan: pemulihan modal', 'Tabung AGL', '', num(a.recovery + a.topup), `Minggu ${a.start}`]);
-      all.push([a.end, 'Agihan', 'Tabung Subuh', '', num(a.toSubuh), `Minggu ${a.start}`]);
-      all.push([a.end, 'Agihan', 'Tabung Salam', '', num(a.toSalam), `Minggu ${a.start}`]);
-      all.push([a.end, 'Agihan: simpanan', 'Tabung AGL', '', num(a.toAGL), `Minggu ${a.start}`]);
+      const to = F.allocTo(a);
+      for (const k in to) all.push([a.end, k === 'AGL' ? 'Agihan: simpanan' : 'Agihan', FN(k), '', num(to[k]), `Minggu ${a.start}`]);
     }
     all.sort((a, b) => a[0].localeCompare(b[0]));
     rows = rows.concat(all.map(r => [fd(r[0]), ...r.slice(1)])); name = `AGL-transaksi-${stamp}.csv`;
@@ -723,9 +756,12 @@ function exportCSV(kind) {
     }
     name = `AGL-ringkasan-bulanan-${stamp}.csv`;
   } else {
-    rows = [['Minggu mula', 'Minggu akhir', 'Jualan', 'Belanja', 'Lebihan Tunai', 'Pemulihan modal', 'Tambah modal min.', 'Subuh', 'Salam', 'AGL simpanan', 'Modal belum pulih', '% Subuh/Salam/AGL', 'Disahkan']];
-    for (const a of [...S.allocations].sort((x, y) => x.weekId.localeCompare(y.weekId)))
-      rows.push([fd(a.start), fd(a.end), num(a.sales), num(a.expenses), num(a.surplus), num(a.recovery), num(a.topup), num(a.toSubuh), num(a.toSalam), num(a.toAGL), num(a.unrecoveredAfter), `${a.pct.SUBUH}/${a.pct.SALAM}/${a.pct.AGL}`, fd(a.confirmedAt.slice(0, 10))]);
+    const ids = F.fundIds(S, { all: true });
+    rows = [['Minggu mula', 'Minggu akhir', 'Jualan', 'Belanja', 'Lebihan Tunai', 'Pemulihan modal', 'Tambah modal min.', ...ids.map(k => k === 'AGL' ? 'AGL simpanan' : FN(k)), 'Modal belum pulih', 'Peratus', 'Disahkan']];
+    for (const a of [...S.allocations].sort((x, y) => x.weekId.localeCompare(y.weekId))) {
+      const to = F.allocTo(a);
+      rows.push([fd(a.start), fd(a.end), num(a.sales), num(a.expenses), num(a.surplus), num(a.recovery), num(a.topup), ...ids.map(k => num(to[k] || 0)), num(a.unrecoveredAfter), Object.entries(a.pct).map(([k, v]) => `${short(k)} ${v}%`).join(' / '), fd(a.confirmedAt.slice(0, 10))]);
+    }
     name = `AGL-agihan-${stamp}.csv`;
   }
   download(name, toCSV(rows), 'text/csv;charset=utf-8'); toast('Fail CSV dimuat turun', 'ok');
@@ -743,7 +779,7 @@ function printMonth(ym) {
     ${r('Hari berniaga / cuti / belum direkod', `${st.opDays} / ${st.closedDays} / ${st.unrecorded}`)}${r('Purata jualan sehari', rm(st.avg))}
     ${r('Jualan tertinggi', st.best ? `${rm(st.best.sales)} (${fd(st.best.date)})` : '-')}${r('Pemulihan modal', rm(at.recovery + at.topup))}</table>
     <h3>Tabung</h3><table><tr><th>Tabung</th><th class="r">Masuk</th><th class="r">Keluar</th><th class="r">Baki akhir</th></tr>
-    ${F.FUNDS.map(f => `<tr><td>${F.FUND_NAMES[f]}</td><td class="r">${rm(flows[f].in)}</td><td class="r">${rm(flows[f].out)}</td><td class="r">${rm(bal[f])}</td></tr>`).join('')}</table>
+    ${Object.keys(flows).filter(f => !FI(f).archived || bal[f] || flows[f].in || flows[f].out).map(f => `<tr><td>${esc(FN(f))}</td><td class="r">${rm(flows[f].in)}</td><td class="r">${rm(flows[f].out)}</td><td class="r">${rm(bal[f] || 0)}</td></tr>`).join('')}</table>
     <h3>Belanja ikut kategori</h3><table>${Object.entries(st.byCat).map(([c, v]) => r(esc(c), rm(v))).join('') || '<tr><td>Tiada</td></tr>'}</table>
     <h3>Jualan harian</h3><table><tr><th>Tarikh</th><th>Status</th><th class="r">Jualan</th></tr>${F.dateRange(from, to).map(d => { const x = dm.get(d); return x ? `<tr><td>${fdl(d)}</td><td>${x.status === 'open' ? 'Berniaga' : 'Cuti'}</td><td class="r">${x.status === 'open' ? rm(x.sales) : '-'}</td></tr>` : ''; }).join('')}</table>
     <p class="pn">"Lebihan Tunai" = jualan tolak belanja tunai, bukan semestinya untung bersih perakaunan.</p>`;
@@ -785,7 +821,7 @@ async function restoreBackup(file) {
   const ok = await ask({ title: 'Pulihkan sandaran?', danger: true, ok: 'Gantikan semua data', typeWord: 'PULIH',
     html: `<div class="note-box small">Sandaran: <b>${fd(pkg.exportedAt.slice(0, 10))}</b><br>${d.days.length} rekod hari · ${d.txns.length} transaksi · ${d.allocations.length} agihan<br>Tempoh: ${dates.length ? fd(dates[0]) + ' – ' + fd(dates[dates.length - 1]) : '-'}</div><p><b>Semua data sedia ada dalam telefon ini akan diganti.</b> Buat sandaran data semasa dahulu jika perlu.</p>` });
   if (!ok) return;
-  const settings = { ...F.defaultSettings(), ...d.settings, pinHash: S.settings.pinHash, pinSalt: S.settings.pinSalt, lastBackup: pkg.exportedAt };
+  const settings = { ...F.normalizeSettings(d.settings), pinHash: S.settings.pinHash, pinSalt: S.settings.pinSalt, pinLen: S.settings.pinLen, lastBackup: pkg.exportedAt };
   await DB.replaceAll({ days: d.days, txns: d.txns, allocations: d.allocations, stock: d.stock, kv: [{ key: 'settings', value: settings }] });
   await loadState(); ui.view = 'utama'; closeSheet(); render(); toast('✅ Data berjaya dipulihkan', 'ok');
 }
@@ -845,7 +881,7 @@ function viewTetapan() {
 
   <h2 class="sec">Peratus agihan tabung</h2>
   <form class="card" id="setPct" autocomplete="off">
-    ${F.FUNDS.map(f => `<label class="pct ${f.toLowerCase()}"><span>${F.FUND_NAMES[f]}</span><input class="inp" name="${f}" inputmode="decimal" value="${s.pct[f]}"><em>%</em></label>`).join('')}
+    ${FL().map(f => `<label class="pct"><span style="color:${FC(f.id)}">${esc(f.name)}</span><input class="inp" name="${f.id}" inputmode="decimal" value="${s.pct[f.id] || 0}"><em>%</em></label>`).join('')}
     <div class="pct-total" id="pctTot"></div>
     <p class="small muted">Perubahan hanya digunakan untuk agihan akan datang. Agihan yang sudah disahkan kekal dengan peratus asal.</p>
     <button class="btn primary full">Simpan peratus</button></form>
@@ -853,7 +889,7 @@ function viewTetapan() {
   <h2 class="sec">Modal & simpanan</h2>
   <form class="card" id="setCap" autocomplete="off">
     <label class="fl">Modal perniagaan minimum untuk minggu depan</label>${moneyInput('min', s.minCapital)}
-    <label class="fl">Sasaran Tabung Salam</label>${moneyInput('target', s.salamTarget)}
+    <p class="small muted">Sasaran simpanan setiap tabung boleh ditetapkan di Senarai Tabung.</p>
     <button class="btn primary full">Simpan</button></form>
 
   <h2 class="sec">Minggu & hari berniaga</h2>
@@ -881,9 +917,10 @@ function viewTetapan() {
     <label class="fl">Tema<select class="inp" name="theme"><option value="auto" ${s.theme === 'auto' ? 'selected' : ''}>Ikut telefon</option><option value="light" ${s.theme === 'light' ? 'selected' : ''}>Cerah</option><option value="dark" ${s.theme === 'dark' ? 'selected' : ''}>Gelap</option></select></label>
     <button class="btn primary full">Simpan</button></form>
 
-  <h2 class="sec">Tabung Salam ${ICON.lock}</h2>
-  <div class="card"><p class="small">Pengeluaran kecemasan: <b>${s.salamWithdrawEnabled ? 'DIBENARKAN' : 'DIMATIKAN'}</b></p>
-    <button class="btn ${s.salamWithdrawEnabled ? 'primary' : 'danger-o'} full" data-act="salamToggle">${s.salamWithdrawEnabled ? 'Kunci semula Tabung Salam' : 'Benarkan pengeluaran kecemasan'}</button></div>
+  <h2 class="sec">Senarai Tabung</h2>
+  <div class="card list">${F.fundList(S, { all: true }).map(f => `<div class="li" data-act="fundEdit" data-arg="${f.id}"><div><b>${dot(f.id)}${esc(f.name)}${lockIc(f.id)}${f.archived ? ' <span class="pill">Arkib</span>' : ''}</b><small>${esc(f.purpose || '')}${f.archived ? '' : ' · ' + (s.pct[f.id] || 0) + '% agihan'}${f.target ? ' · sasaran ' + rm(f.target) : ''}</small></div><span class="amt">${rm(F.fundBalances(S)[f.id] || 0)}</span></div>`).join('')}
+    <button class="btn gold full" data-act="fundNew">+ Tambah Tabung</button>
+    <p class="small muted">Sentuh tabung untuk tukar nama, warna, sasaran, kunci atau arkib. Selepas menambah tabung, laraskan peratus agihan supaya jumlahnya 100%.</p></div>
 
   <h2 class="sec">Inventori (pilihan)</h2>
   <form class="card" id="setInv">
@@ -921,10 +958,11 @@ function bindSettingsForms() {
   const on = (id, fn, after) => { const f = $(id); if (f) f.onsubmit = e => { e.preventDefault(); guarded(async () => { await fn(f); await saveSettings(); if (after) await after(); toast('✅ Tetapan disimpan', 'ok'); applyTheme(); render(); }); }; };
   on('#setBiz', f => { s.businessName = f.name.value.trim() || 'Ayam Gunting Ledang'; s.shortName = f.short.value.trim().toUpperCase() || 'AGL'; });
   const pf = $('#setPct');
-  const upd = () => { const p = Object.fromEntries(F.FUNDS.map(k => [k, Number(pf[k].value)])); const v = F.validatePct(p); $('#pctTot').innerHTML = v.ok ? '✅ Jumlah 100%' : `<span class="neg">${esc(v.msg)}</span>`; return { p, v }; };
+  const ids = F.fundIds(S);
+  const upd = () => { const p = Object.fromEntries(ids.map(k => [k, Number(String(pf[k].value).replace(',', '.'))])); const v = F.validatePct(p, ids); $('#pctTot').innerHTML = v.ok ? '✅ Jumlah 100%' : `<span class="neg">${esc(v.msg)}</span>`; return { p, v }; };
   pf.oninput = upd; upd();
-  on('#setPct', () => { const { p, v } = upd(); if (!v.ok) throw new Error(v.msg); s.pct = p; });
-  on('#setCap', f => { s.minCapital = readMoney(f, 'min', { allowZero: true }); s.salamTarget = readMoney(f, 'target', { allowZero: true }); });
+  on('#setPct', () => { const { p, v } = upd(); if (!v.ok) throw new Error(v.msg); for (const f of F.fundList(S, { all: true })) if (f.archived) p[f.id] = 0; s.pct = p; });
+  on('#setCap', f => { s.minCapital = readMoney(f, 'min', { allowZero: true }); });
   on('#setWeek', f => {
     if (!S.allocations.length) s.weekStartDow = Number(f.wsd.value);
     s.operatingDows = [...f.querySelectorAll('[name=od]:checked')].map(x => Number(x.value));
@@ -956,8 +994,78 @@ async function setPinFlow() {
   });
 }
 
+function fundSheet(id = null) {
+  const isNew = !id, fi = isNew ? { name: '', purpose: '', color: ui.newColor || F.FUND_COLORS[(S.settings.funds.length - 3) % F.FUND_COLORS.length], locked: false, withdrawEnabled: true, target: 0 } : { ...FI(id) };
+  const isAGL = id === 'AGL';
+  const bal = isNew ? 0 : (F.fundBalances(S)[id] || 0);
+  const used = !isNew && (S.txns.some(t => t.fund === id) || S.allocations.some(a => (F.allocTo(a)[id] || 0) > 0));
+  let color = fi.color;
+  openSheet(`<h3>${isNew ? 'Tambah Tabung' : 'Edit ' + esc(fi.name)}</h3>
+    <form id="fsf" autocomplete="off">
+      <label class="fl">Nama tabung<input class="inp" name="name" maxlength="28" required value="${esc(fi.name)}" placeholder="cth: Tabung Raya"></label>
+      <label class="fl">Tujuan <span class="muted">(pilihan)</span><input class="inp" name="purpose" maxlength="60" value="${esc(fi.purpose || '')}" placeholder="cth: Persiapan Hari Raya"></label>
+      ${isAGL ? '' : `<label class="fl">Warna</label><div class="colors">${F.FUND_COLORS.concat(id === 'SUBUH' || id === 'SALAM' ? [fi.color] : []).filter((c, i, a) => a.indexOf(c) === i).map(c => `<button type="button" class="sw ${c === color ? 'on' : ''}" data-c="${c}" style="background:${c}" aria-label="warna"></button>`).join('')}</div>`}
+      ${isNew ? `<label class="fl">Baki sedia ada <span class="muted">(jika ada)</span></label>${moneyInput('open', 0)}` : ''}
+      ${isAGL ? '' : `<label class="fl">Sasaran simpanan <span class="muted">(pilihan)</span></label>${moneyInput('target', fi.target || 0)}`}
+      ${isAGL ? '<p class="small muted">Tabung AGL ialah modal perniagaan — tidak boleh dikunci atau diarkib.</p>' : `
+      <label class="toggle"><input type="checkbox" name="locked" ${fi.locked ? 'checked' : ''}><span>${ICON.lock} Kunci sebagai simpanan kekal (seperti Tabung Salam)</span></label>
+      <label class="toggle sub" id="weRow" ${fi.locked ? '' : 'hidden'}><input type="checkbox" name="we" ${fi.locked && fi.withdrawEnabled ? 'checked' : ''}><span>Benarkan pengeluaran kecemasan (perlu sebab & pengesahan)</span></label>`}
+      ${isNew ? '<div class="note-box small">Tabung baharu bermula dengan 0% agihan. Selepas simpan, laraskan peratus di <b>Tetapan → Peratus agihan tabung</b> supaya jumlahnya 100%.</div>' : ''}
+      <button class="btn primary big-btn full">${isNew ? 'Tambah Tabung' : 'Simpan'}</button>
+      ${!isNew && !isAGL ? (fi.archived ? '<button type="button" class="btn light full" id="fsArc">Aktifkan semula tabung</button>' : '<button type="button" class="btn danger-o full" id="fsArc">Arkibkan tabung</button>') : ''}
+      ${!isNew && !isAGL && !fi.builtin && !used ? '<button type="button" class="btn danger-o full" id="fsDel">Padam tabung</button>' : ''}
+    </form>`, p => {
+    const f = $('#fsf', p);
+    p.querySelectorAll('[data-c]').forEach(b => b.onclick = () => { color = b.dataset.c; p.querySelectorAll('[data-c]').forEach(x => x.classList.toggle('on', x === b)); });
+    if (f.locked) f.locked.onchange = () => { $('#weRow', p).hidden = !f.locked.checked; };
+    f.onsubmit = e => { e.preventDefault(); guarded(async () => {
+      const s = S.settings, name = f.name.value.trim();
+      if (!name) throw new Error('Nama tabung wajib diisi.');
+      if (s.funds.some(x => x.id !== id && x.name.toLowerCase() === name.toLowerCase())) throw new Error('Nama tabung sudah digunakan.');
+      const upd = { name, purpose: f.purpose.value.trim() };
+      if (!isAGL) {
+        upd.color = color; upd.target = readMoney(f, 'target', { allowZero: true });
+        upd.locked = f.locked.checked; const we = upd.locked ? f.we.checked : true;
+        if (upd.locked && we && !(fi.locked && fi.withdrawEnabled)) {
+          if (!await ask({ title: 'Benarkan pengeluaran kecemasan?', msg: `${name} ialah simpanan kekal. Setiap pengeluaran akan memerlukan sebab dan pengesahan tambahan.`, ok: 'Benarkan', danger: true, typeWord: 'BENAR' })) return;
+        }
+        upd.withdrawEnabled = we;
+      }
+      if (isNew) {
+        const nid = F.newFundId(S); const open = readMoney(f, 'open', { allowZero: true });
+        s.funds = [...s.funds, { id: nid, ...upd }]; s.pct = { ...s.pct, [nid]: 0 };
+        await saveSettings();
+        if (open) await putTxn({ id: uid(), type: 'opening', fund: nid, date: T(), amount: open, createdAt: nowIso() });
+        closeSheet(); ui.view = 'tetapan'; render(); toast(`✅ ${name} ditambah. Laraskan peratus agihan supaya 100%.`, 'ok');
+        setTimeout(() => $('#setPct')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 300);
+      } else {
+        s.funds = s.funds.map(x => x.id === id ? { ...x, ...upd } : x);
+        await saveSettings(); closeSheet(); render(); toast('✅ Tabung dikemas kini', 'ok');
+      }
+    }); };
+    const arc = $('#fsArc', p);
+    if (arc) arc.onclick = () => guarded(async () => {
+      const s = S.settings;
+      if (!fi.archived) {
+        if (bal !== 0) throw new Error(`Baki ${fi.name} masih ${rm(bal)}. Keluarkan atau pindahkan baki dahulu sebelum arkib.`);
+        if (!await ask({ title: `Arkibkan ${fi.name}?`, msg: `Tabung ini tidak akan menerima agihan baharu (${s.pct[id] || 0}% akan dibuang). Sejarah kekal. Selepas ini, laraskan semula peratus supaya jumlah 100%.`, ok: 'Arkibkan', danger: true })) return;
+        s.funds = s.funds.map(x => x.id === id ? { ...x, archived: true } : x); s.pct = { ...s.pct, [id]: 0 };
+        if (ui.fund === id) ui.fund = 'AGL';
+      } else s.funds = s.funds.map(x => x.id === id ? { ...x, archived: false } : x);
+      await saveSettings(); closeSheet(); ui.view = 'tetapan'; render();
+      toast(fi.archived ? 'Tabung diaktifkan semula (0%). Laraskan peratus.' : 'Tabung diarkibkan. Laraskan peratus supaya 100%.', 'warn');
+    });
+    const del = $('#fsDel', p);
+    if (del) del.onclick = () => guarded(async () => {
+      if (!await ask({ title: `Padam ${fi.name}?`, msg: 'Tabung ini belum mempunyai sebarang transaksi dan akan dipadam.', ok: 'Padam', danger: true })) return;
+      const s = S.settings; s.funds = s.funds.filter(x => x.id !== id); const pct = { ...s.pct }; delete pct[id]; s.pct = pct;
+      await saveSettings(); closeSheet(); render(); toast('Tabung dipadam');
+    });
+  });
+}
+
 function editOpening(t) {
-  openSheet(`<h3>Edit baki permulaan</h3><p class="muted">${F.FUND_NAMES[t.fund]}${t.initial ? ' · Modal permulaan' : ''}</p>
+  openSheet(`<h3>Edit baki permulaan</h3><p class="muted">${esc(FN(t.fund))}${t.initial ? ' · Modal permulaan' : ''}</p>
     <form id="obf" autocomplete="off">${moneyInput('amt', t.amount)}<div class="note-box small">Semua baki akan dikira semula. Agihan yang sudah disahkan tidak berubah.</div><button class="btn primary full">Simpan</button></form>`, p => {
     const f = $('#obf', p);
     f.onsubmit = e => { e.preventDefault(); guarded(async () => { await putTxn({ ...t, amount: readMoney(f, 'amt', { allowZero: true }), updatedAt: nowIso() }); closeSheet(); render(); toast('✅ Dikemas kini', 'ok'); }); };
@@ -976,8 +1084,8 @@ function renderSetup() {
       <label class="fl">Modal perniagaan permulaan <span class="muted">(wang tunai untuk berniaga)</span></label>${moneyInput('cap', 0)}
       <label class="fl">Baki Tabung AGL sedia ada</label>${moneyInput('agl', 0)}
       <p class="small muted">Kedua-dua jumlah di atas dimasukkan ke Tabung AGL. Jangan isi jumlah yang sama dua kali.</p>
-      <label class="fl"><span class="dot subuh"></span> Baki Tabung Subuh sedia ada</label>${moneyInput('subuh', 0)}
-      <label class="fl"><span class="dot salam"></span> Baki Tabung Salam sedia ada</label>${moneyInput('salam', 0)}
+      <label class="fl">${dot('SUBUH')} Baki Tabung Subuh sedia ada</label>${moneyInput('subuh', 0)}
+      <label class="fl">${dot('SALAM')} Baki Tabung Salam sedia ada</label>${moneyInput('salam', 0)}
       <label class="fl">Modal minimum diperlukan untuk minggu depan</label>${moneyInput('min', 0)}
       <label class="fl">Sasaran Tabung Salam <span class="muted">(pilihan)</span></label>${moneyInput('target', 0)}
       <label class="fl">Tarikh mula guna<input class="inp" type="date" name="date" value="${T()}" max="${T()}"></label>
@@ -994,7 +1102,8 @@ function renderSetup() {
     const mk = (fund, amount, extra = {}) => ops.push({ store: 'txns', put: { id: uid(), type: 'opening', fund, date, amount, createdAt: nowIso(), ...extra } });
     if (vals.cap) mk('AGL', vals.cap, { initial: true, note: 'Modal perniagaan permulaan' });
     mk('AGL', vals.agl); mk('SUBUH', vals.subuh); mk('SALAM', vals.salam);
-    const settings = { ...S.settings, minCapital: vals.min, salamTarget: vals.target, setupDone: true, setupDate: date, demo: false };
+    const settings = { ...S.settings, minCapital: vals.min, setupDone: true, setupDate: date, demo: false };
+    settings.funds = settings.funds.map(f => f.id === 'SALAM' ? { ...f, target: vals.target } : f);
     ops.push({ store: 'kv', put: { key: 'settings', value: settings } });
     await DB.write(ops); await loadState();
     root.classList.remove('open'); root.innerHTML = ''; render(); toast('Selamat datang! Mula rekod jualan hari ini.', 'ok');
@@ -1022,7 +1131,8 @@ async function loadDemo() {
     if (w === 3 && rnd() < 0.5) txns.push({ id: uid(), type: 'expense', fund: 'AGL', date: d, amount: 3200, category: 'Gas', createdAt: nowIso() });
   }
   txns.push({ id: uid(), type: 'withdraw', fund: 'SUBUH', date: F.addDays(start, 16), amount: 25000, reason: 'Barang dapur', createdAt: nowIso() });
-  const settings = { ...F.defaultSettings(), minCapital: 150000, salamTarget: 1000000, setupDone: true, setupDate: start, demo: true };
+  const settings = { ...F.defaultSettings(), minCapital: 150000, setupDone: true, setupDate: start, demo: true };
+  settings.funds = settings.funds.map(f => f.id === 'SALAM' ? { ...f, target: 1000000 } : f);
   const tmp = { settings, days, txns, allocations: [], stock: [] };
   // confirm all finished weeks except the most recent one (so a pending allocation is visible)
   const weeks = F.unconfirmedWeeks(tmp, t).filter(w => F.addDays(w, 6) < t);
@@ -1066,11 +1176,7 @@ const ACTIONS = {
   logoDel: () => guarded(async () => { S.settings.logo = null; await saveSettings(); render(); }),
   fxToggle: id => guarded(async () => { const f = S.settings.fixedExpenses.find(x => x.id === id); f.active = !f.active; if (f.active) { const ns = fxStart(f.day); if (ns > f.startMonth) f.startMonth = ns; } await saveSettings(); await applyFixedExpenses(); render(); }),
   fxDel: id => guarded(async () => { if (!await ask({ title: 'Buang belanja tetap?', msg: 'Rekod belanja yang sudah dibuat tidak dipadam.', ok: 'Buang', danger: true })) return; S.settings.fixedExpenses = S.settings.fixedExpenses.filter(x => x.id !== id); await saveSettings(); render(); }),
-  salamToggle: () => guarded(async () => {
-    const s = S.settings;
-    if (!s.salamWithdrawEnabled) { if (!await ask({ title: 'Benarkan pengeluaran kecemasan?', msg: 'Tabung Salam ialah simpanan kekal. Setiap pengeluaran akan memerlukan sebab dan pengesahan tambahan.', ok: 'Benarkan', danger: true, typeWord: 'SALAM' })) return; }
-    s.salamWithdrawEnabled = !s.salamWithdrawEnabled; await saveSettings(); render();
-  }),
+  fundNew: () => fundSheet(null), fundEdit: id => fundSheet(id), deposit: id => depositSheet(id),
   pinSet: setPinFlow,
   pinDel: () => guarded(async () => { if (!await ask({ title: 'Buang PIN?', ok: 'Buang', danger: true })) return; S.settings.pinHash = S.settings.pinSalt = null; await saveSettings(); render(); toast('PIN dibuang'); }),
   clearDemo: () => guarded(async () => {

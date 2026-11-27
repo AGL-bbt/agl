@@ -6,8 +6,17 @@
  */
 
 export const TZ = 'Asia/Kuala_Lumpur';
+// Built-in funds. More can be added by the user in Tetapan (settings.funds).
 export const FUNDS = ['SUBUH', 'SALAM', 'AGL'];
 export const FUND_NAMES = { SUBUH: 'Tabung Subuh', SALAM: 'Tabung Salam', AGL: 'Tabung AGL' };
+export const FUND_COLORS = ['#7C3AED', '#0D9488', '#DB2777', '#EA580C', '#4F46E5', '#0891B2', '#65A30D', '#9F1239', '#78350F', '#475569'];
+export function defaultFunds() {
+  return [
+    { id: 'SUBUH', name: 'Tabung Subuh', purpose: 'Perbelanjaan keluarga & rumah', color: '#2563EB', locked: false, withdrawEnabled: true, target: 0, builtin: true },
+    { id: 'SALAM', name: 'Tabung Salam', purpose: 'Simpanan kekal (jangan diusik)', color: '#16A34A', locked: true, withdrawEnabled: false, target: 0, builtin: true },
+    { id: 'AGL', name: 'Tabung AGL', purpose: 'Modal perniagaan', color: '#D4A017', locked: false, withdrawEnabled: true, target: 0, builtin: true, business: true }
+  ];
+}
 
 export const CATEGORIES = [
   'Ayam', 'Tepung', 'Minyak masak', 'Serbuk perasa', 'Sos', 'Packaging',
@@ -30,6 +39,7 @@ export function defaultSettings() {
     businessName: 'Ayam Gunting Ledang',
     shortName: 'AGL',
     logo: null,
+    funds: defaultFunds(),
     pct: { SUBUH: 50, SALAM: 30, AGL: 20 },
     minCapital: 0,
     salamTarget: 0,
@@ -47,6 +57,36 @@ export function defaultSettings() {
     demo: false,
     lastBackup: null
   };
+}
+
+/** Bring settings saved by older versions up to date (adds the funds list, migrates Salam options). */
+export function normalizeSettings(st) {
+  const s = { ...defaultSettings(), ...st };
+  if (!Array.isArray(st.funds) || !st.funds.length) {
+    s.funds = defaultFunds();
+    const salam = s.funds.find(f => f.id === 'SALAM');
+    salam.withdrawEnabled = !!st.salamWithdrawEnabled;
+    salam.target = st.salamTarget || 0;
+  } else s.funds = st.funds.map(f => ({ ...f }));
+  if (!s.funds.some(f => f.id === 'AGL')) s.funds.push(defaultFunds()[2]);
+  s.pct = { ...(st.pct || defaultSettings().pct) };
+  for (const f of s.funds) if (s.pct[f.id] === undefined || f.archived) s.pct[f.id] = f.archived ? 0 : (s.pct[f.id] || 0);
+  return s;
+}
+
+/* ------------------------------------------------------------------ */
+/* Funds                                                               */
+/* ------------------------------------------------------------------ */
+const fundsOf = state => (state.settings && state.settings.funds) || defaultFunds();
+/** Active (not archived) funds, in display order. */
+export function fundList(state, { all = false } = {}) { return fundsOf(state).filter(f => all || !f.archived); }
+export function fundIds(state, opts) { return fundList(state, opts).map(f => f.id); }
+export function fundInfo(state, id) { return fundsOf(state).find(f => f.id === id) || { id, name: FUND_NAMES[id] || id, color: '#64748B' }; }
+export function fundName(state, id) { return fundInfo(state, id).name; }
+export function newFundId(state) {
+  const ids = new Set(fundsOf(state).map(f => f.id));
+  let n = 1; while (ids.has('F' + n)) n++;
+  return 'F' + n;
 }
 
 /* ------------------------------------------------------------------ */
@@ -119,8 +159,8 @@ export function senToInput(sen) { return (sen / 100).toFixed(2); }
 /* Allocation percentages                                              */
 /* ------------------------------------------------------------------ */
 
-export function validatePct(pct) {
-  const vals = FUNDS.map(f => Number(pct?.[f]));
+export function validatePct(pct, ids = Object.keys(pct || {})) {
+  const vals = ids.map(f => Number(pct?.[f] ?? 0));
   if (vals.some(v => !isFinite(v) || v < 0 || v > 100)) return { ok: false, msg: 'Setiap peratus mesti antara 0 dan 100.' };
   const total = Math.round(vals.reduce((a, b) => a + b, 0) * 100) / 100;
   if (total !== 100) return { ok: false, msg: `Jumlah peratus mesti 100%. Sekarang: ${total}%.`, total };
@@ -128,10 +168,10 @@ export function validatePct(pct) {
 }
 
 /** Split integer sen by percentages using the largest-remainder method (always sums exactly). */
-export function splitByPct(amount, pct) {
+export function splitByPct(amount, pct, ids = Object.keys(pct)) {
   const out = {}; let used = 0; const rems = [];
-  FUNDS.forEach((f, i) => {
-    const exact = amount * Number(pct[f]) / 100;
+  ids.forEach((f, i) => {
+    const exact = amount * Number(pct[f] || 0) / 100;
     out[f] = Math.floor(exact + 1e-9); used += out[f];
     rems.push({ f, r: exact - out[f], i });
   });
@@ -156,9 +196,13 @@ export function expensesInRange(state, from, to) {
 }
 export function expenseTotal(state, from, to) { return sum(expensesInRange(state, from, to), t => t.amount); }
 
-/** Amount transferred INTO each fund by a confirmed allocation. */
+/** Percentage shares of one allocation (works for old 3-fund records too). */
+export function allocTo(a) { return a.to || { SUBUH: a.toSubuh || 0, SALAM: a.toSalam || 0, AGL: a.toAGL || 0 }; }
+/** Amount transferred INTO each fund by a confirmed allocation (AGL also gets capital recovery + top-up). */
 export function allocInflow(a) {
-  return { AGL: a.recovery + a.topup + a.toAGL, SUBUH: a.toSubuh, SALAM: a.toSalam };
+  const out = { ...allocTo(a) };
+  out.AGL = (out.AGL || 0) + a.recovery + a.topup;
+  return out;
 }
 
 /**
@@ -168,22 +212,24 @@ export function allocInflow(a) {
  */
 export function fundBalances(state, opts = {}) {
   const { upto = null, excludeAllocFrom = null } = opts;
-  const b = { AGL: 0, SUBUH: 0, SALAM: 0 };
+  const b = {};
+  for (const f of fundsOf(state)) b[f.id] = 0;
+  const add = (f, v) => { b[f] = (b[f] || 0) + v; };
   for (const t of state.txns) {
     // Opening balances existed before any record, so they always count (even for back-dated weeks).
     if (upto && t.date > upto && t.type !== 'opening') continue;
     switch (t.type) {
-      case 'opening': case 'capital_in': b[t.fund] += t.amount; break;
-      case 'expense': b.AGL -= t.amount; break;            // all business purchases are paid from Tabung AGL
-      case 'capital_out': b.AGL -= t.amount; break;        // owner withdraws capital (not an expense)
-      case 'withdraw': b[t.fund] -= t.amount; break;       // withdrawal from Subuh / Salam
+      case 'opening': case 'capital_in': case 'deposit': add(t.fund, t.amount); break;
+      case 'expense': add('AGL', -t.amount); break;        // all business purchases are paid from Tabung AGL
+      case 'capital_out': add('AGL', -t.amount); break;    // owner withdraws capital (not an expense)
+      case 'withdraw': add(t.fund, -t.amount); break;      // withdrawal from a savings fund
     }
   }
   for (const a of state.allocations) {
     if (upto && a.end > upto) continue;
     if (excludeAllocFrom && a.weekId >= excludeAllocFrom) continue;
     const inflow = allocInflow(a);
-    for (const f of FUNDS) b[f] += inflow[f];
+    for (const f in inflow) add(f, inflow[f]);
   }
   return b;
 }
@@ -230,17 +276,18 @@ export function computeAllocation(state, weekId, opts = {}) {
   const capitalGap = Math.max(0, minCapital - (aglBefore + recovery));
   const topup = Math.min(afterRecovery, capitalGap);
   const distributable = afterRecovery - topup;
-  const split = splitByPct(distributable, pct);
+  const ids = fundIds(state);
+  const split = splitByPct(distributable, pct, ids);
 
   return {
     weekId, start, end, sales, expenses, surplus,
     unrecoveredBefore, recoveryNeed, recovery, topup, distributable,
-    toSubuh: split.SUBUH, toSalam: split.SALAM, toAGL: split.AGL,
-    totalToAGL: recovery + topup + split.AGL,
+    to: split, toSubuh: split.SUBUH || 0, toSalam: split.SALAM || 0, toAGL: split.AGL || 0,
+    totalToAGL: recovery + topup + (split.AGL || 0),
     unrecoveredAfter: recoveryNeed - recovery,
     shortfallAfter: Math.max(0, capitalGap - topup),
-    aglBefore, aglAfter: aglBefore + recovery + topup + split.AGL,
-    pct: { ...pct }, minCapital
+    aglBefore, aglAfter: aglBefore + recovery + topup + (split.AGL || 0),
+    pct: Object.fromEntries(ids.map(f => [f, Number(pct[f] || 0)])), minCapital
   };
 }
 
@@ -279,8 +326,12 @@ export function projectPending(state, today) {
     a.ready = a.end <= today;
     list.push(a); tmp.allocations.push(a);
   }
-  const tot = { SUBUH: 0, SALAM: 0, AGL: 0, recovery: 0, topup: 0, sales: 0 };
-  for (const a of list) { tot.SUBUH += a.toSubuh; tot.SALAM += a.toSalam; tot.AGL += a.totalToAGL; tot.recovery += a.recovery; tot.topup += a.topup; tot.sales += a.sales; }
+  const tot = { funds: {}, recovery: 0, topup: 0, sales: 0 };
+  for (const f of fundIds(state)) tot.funds[f] = 0;
+  for (const a of list) {
+    const i = allocInflow(a); for (const f in i) tot.funds[f] = (tot.funds[f] || 0) + i[f];
+    tot.recovery += a.recovery; tot.topup += a.topup; tot.sales += a.sales;
+  }
   return { list, totals: tot };
 }
 
@@ -297,7 +348,7 @@ export function canConfirmWeek(state, weekId, today) {
 export function confirmAllocation(state, weekId, today, nowIso) {
   const chk = canConfirmWeek(state, weekId, today);
   if (!chk.ok) throw new Error(chk.msg);
-  const v = validatePct(state.settings.pct);
+  const v = validatePct(state.settings.pct, fundIds(state));
   if (!v.ok) throw new Error(v.msg);
   return { ...computeAllocation(state, weekId), confirmedAt: nowIso || new Date().toISOString() };
 }
@@ -355,23 +406,26 @@ export function percentChange(curr, prev) {
 /** Fund contributions / withdrawals within a date range (allocations counted by week end date). */
 export function fundFlows(state, from, to) {
   const res = {};
-  for (const f of FUNDS) res[f] = { in: 0, out: 0 };
-  for (const a of state.allocations) if (a.end >= from && a.end <= to) { const i = allocInflow(a); for (const f of FUNDS) res[f].in += i[f]; }
+  const r = f => (res[f] = res[f] || { in: 0, out: 0 });
+  for (const f of fundsOf(state)) r(f.id);
+  for (const a of state.allocations) if (a.end >= from && a.end <= to) { const i = allocInflow(a); for (const f in i) r(f).in += i[f]; }
   for (const t of state.txns) {
     if (t.date < from || t.date > to) continue;
-    if (t.type === 'capital_in') res.AGL.in += t.amount;
-    if (t.type === 'expense' || t.type === 'capital_out') res.AGL.out += t.amount;
-    if (t.type === 'withdraw') res[t.fund].out += t.amount;
+    if (t.type === 'capital_in' || t.type === 'deposit') r(t.fund).in += t.amount;
+    if (t.type === 'expense' || t.type === 'capital_out') r('AGL').out += t.amount;
+    if (t.type === 'withdraw') r(t.fund).out += t.amount;
   }
   return res;
 }
 
 export function allocationTotals(state, from = '0000-00-00', to = '9999-12-31') {
   const list = state.allocations.filter(a => a.end >= from && a.end <= to);
+  const byFund = {};
+  for (const a of list) { const t = allocTo(a); for (const f in t) byFund[f] = (byFund[f] || 0) + t[f]; }
   return {
-    count: list.length,
+    count: list.length, to: byFund,
     recovery: sum(list, a => a.recovery), topup: sum(list, a => a.topup),
-    toSubuh: sum(list, a => a.toSubuh), toSalam: sum(list, a => a.toSalam), toAGL: sum(list, a => a.toAGL),
+    toSubuh: byFund.SUBUH || 0, toSalam: byFund.SALAM || 0, toAGL: byFund.AGL || 0,
     distributable: sum(list, a => a.distributable)
   };
 }
@@ -379,8 +433,8 @@ export function allocationTotals(state, from = '0000-00-00', to = '9999-12-31') 
 /** Total ever contributed to a fund (opening + allocations + owner capital for AGL). */
 export function fundContributed(state, fund) {
   let t = 0;
-  for (const x of state.txns) if ((x.type === 'opening' || x.type === 'capital_in') && x.fund === fund) t += x.amount;
-  for (const a of state.allocations) t += allocInflow(a)[fund];
+  for (const x of state.txns) if (['opening', 'capital_in', 'deposit'].includes(x.type) && x.fund === fund) t += x.amount;
+  for (const a of state.allocations) t += allocInflow(a)[fund] || 0;
   return t;
 }
 export function fundWithdrawn(state, fund) {
@@ -403,6 +457,7 @@ export function fundHistory(state, fund) {
       if (t.type === 'capital_out') rows.push({ date: t.date, label: 'Pengeluaran modal' + (t.reason ? ` (${t.reason})` : ''), amount: -t.amount, id: t.id });
     } else {
       if (t.type === 'opening' && t.fund === fund) rows.push({ date: t.date, label: 'Baki permulaan', amount: t.amount, id: t.id });
+      if (t.type === 'deposit' && t.fund === fund) rows.push({ date: t.date, label: 'Simpanan manual' + (t.note ? ` (${t.note})` : ''), amount: t.amount, id: t.id });
       if (t.type === 'withdraw' && t.fund === fund) rows.push({ date: t.date, label: 'Pengeluaran' + (t.reason ? ` (${t.reason})` : ''), amount: -t.amount, id: t.id });
     }
   }
@@ -412,7 +467,7 @@ export function fundHistory(state, fund) {
       if (a.topup) rows.push({ date: a.end, label: 'Tambahan modal minimum', amount: a.topup, alloc: a.weekId });
       if (a.toAGL) rows.push({ date: a.end, label: 'Simpanan tambahan AGL', amount: a.toAGL, alloc: a.weekId });
     } else {
-      const v = fund === 'SUBUH' ? a.toSubuh : a.toSalam;
+      const v = allocTo(a)[fund] || 0;
       if (v) rows.push({ date: a.end, label: 'Agihan mingguan (' + fmtDate(a.start) + ')', amount: v, alloc: a.weekId });
     }
   }
@@ -477,8 +532,8 @@ export function validateBackupData(data) {
   if (errs.length) return errs;
   const intOk = v => Number.isInteger(v) && v >= 0 && v <= 1e11;
   data.days.forEach((d, i) => { if (!isValidDate(d.date) || !['open', 'closed'].includes(d.status) || !intOk(d.sales || 0)) errs.push(`Rekod jualan #${i + 1} tidak sah.`); });
-  const types = ['opening', 'capital_in', 'expense', 'capital_out', 'withdraw'];
+  const types = ['opening', 'capital_in', 'expense', 'capital_out', 'withdraw', 'deposit'];
   data.txns.forEach((t, i) => { if (!t.id || !isValidDate(t.date) || !types.includes(t.type) || !intOk(t.amount)) errs.push(`Transaksi #${i + 1} tidak sah.`); });
-  data.allocations.forEach((a, i) => { if (!isValidDate(a.weekId) || !intOk(a.sales) || !intOk(a.toSubuh) || !intOk(a.toSalam)) errs.push(`Agihan #${i + 1} tidak sah.`); });
+  data.allocations.forEach((a, i) => { if (!isValidDate(a.weekId) || !intOk(a.sales) || !Object.values(allocTo(a)).every(intOk)) errs.push(`Agihan #${i + 1} tidak sah.`); });
   return errs.slice(0, 10);
 }

@@ -81,7 +81,8 @@ You only need a web browser. A computer is easiest, but a phone works too.
    3. splits only the remaining positive cash: **50% Subuh / 30% Salam / 20% AGL** (changeable in Tetapan; must total 100%).
 
    After confirming, **move the real money yourself**. The app never touches bank accounts. Each week can only be confirmed once.
-8. **Calendar (Rekod tab):** green = Berniaga, grey = Cuti, orange = Belum direkod, blue = Pembelian stok. Tap any date to enter, edit or view.
+8. **More tabung (Tetapan → Senarai Tabung → + Tambah Tabung):** give it a name, purpose, colour, optional opening balance and savings target, and optionally lock it like Tabung Salam. A new tabung starts at 0%, so adjust **Peratus agihan tabung** to total 100% again. You can rename, recolour, lock/unlock, add money manually (**+ Tambah Simpanan**) or archive a tabung (its balance must be RM0 first). Tabung AGL is the business capital fund and cannot be locked or archived.
+9. **Calendar (Rekod tab):** green = Berniaga, grey = Cuti, orange = Belum direkod, blue = Pembelian stok. Tap any date to enter, edit or view.
 
 **Spec example check:** sales RM2,000 and expenses RM800 → Subuh RM600, Salam RM360, extra AGL RM240, capital recovery RM800, total to AGL RM1,040, total RM2,000 ✔ (automated test).
 
@@ -127,5 +128,5 @@ Developers: database schema changes must only *add* stores, inside a new `if (e.
 
 ## 8. Testing that was done
 
-- `tests/finance.test.mjs`: **103 finance checks**. These cover the spec example, losses, insufficient capital, carry-forward of unrecovered capital, zero sales, holidays and flexible days, editing and deleting, duplicate allocation prevention, percentage changes, withdrawals, owner capital, fixed monthly expenses, inventory, backup validation and back-dated records.
+- `tests/finance.test.mjs`: **114 finance checks**, including custom tabung. These cover the spec example, losses, insufficient capital, carry-forward of unrecovered capital, zero sales, holidays and flexible days, editing and deleting, duplicate allocation prevention, percentage changes, withdrawals, owner capital, fixed monthly expenses, inventory, backup validation and back-dated records.
 - An automated browser test on an Android-size screen (412×915 and 360px): **43 checks**. These cover setup, sales entry, purchases, duplicate warning, withdrawals, Salam lock, calendar, allocation confirm/undo, persistence after reopening, **offline use**, CSV export, backup → wipe → restore, a tampered backup being rejected, PIN lock, the demo load/clear, dark mode and no JavaScript errors.
