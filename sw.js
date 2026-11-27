@@ -4,7 +4,7 @@
  * The service worker only caches app files. Your financial records live in
  * IndexedDB and are NEVER touched by updates.
  */
-const CACHE_VERSION = 'agl-v1.1.0';
+const CACHE_VERSION = 'agl-v1.5.0';
 const APP_FILES = [
   './', './index.html', './manifest.webmanifest', './style.css',
   './app.js', './finance.js', './db.js', './charts.js',

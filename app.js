@@ -6,13 +6,13 @@ import * as F from './finance.js';
 import * as DB from './db.js';
 import { barChart, lineChart, donut, initChartTips } from './charts.js';
 
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '1.5.0';
 
 /* ================================================================== */
 /* State & helpers                                                     */
 /* ================================================================== */
-const S = { settings: F.defaultSettings(), days: [], txns: [], allocations: [], stock: [] };
-const ui = { view: 'utama', calMonth: null, repMode: 'bulan', repMonth: null, repYear: null, fund: 'SUBUH', newColor: null, expTab: 'kos', wFund: 'SUBUH', busy: false, locked: false, hiddenAt: 0 };
+const S = { settings: F.defaultSettings(), days: [], txns: [], allocations: [], stock: [], orders: [] };
+const ui = { plist: null, cart: [], cartNote: '', kTab: 'menu', kCat: 'Semua', kPay: 'tunai', view: 'utama', calMonth: null, repMode: 'bulan', repMonth: null, repYear: null, fund: 'SUBUH', newColor: null, expTab: 'kos', wFund: 'SUBUH', busy: false, locked: false, hiddenAt: 0 };
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -115,7 +115,7 @@ async function loadState() {
   const all = await DB.loadAll();
   const kv = Object.fromEntries(all.kv.map(r => [r.key, r.value]));
   S.settings = F.normalizeSettings(kv.settings || {});
-  S.days = all.days; S.txns = all.txns; S.allocations = all.allocations; S.stock = all.stock;
+  S.days = all.days; S.txns = all.txns; S.allocations = all.allocations; S.stock = all.stock; S.orders = all.orders || [];
 }
 
 async function applyFixedExpenses() {
@@ -139,6 +139,7 @@ function weekWarning(date) {
 async function saveSales(date, sen) {
   if (!F.isValidDate(date)) throw new Error('Tarikh tidak sah.');
   if (date > T()) throw new Error('Tidak boleh rekod jualan untuk tarikh akan datang.');
+  if (F.ordersOn(S, date).length) throw new Error('Jualan tarikh ini direkod melalui Kaunter. Tambah atau batalkan pesanan di Kaunter.');
   const ex = F.dayMap(S).get(date);
   if (ex && ex.status === 'open' && ex.sales === sen) { toast('Jualan sama sudah direkod. Tiada perubahan.'); return true; }
   if (ex && ex.status === 'open') {
@@ -156,6 +157,7 @@ async function saveSales(date, sen) {
 
 async function markCuti(date) {
   if (date > T()) throw new Error('Tidak boleh tanda cuti untuk tarikh akan datang.');
+  if (F.ordersOn(S, date).length) throw new Error('Ada pesanan Kaunter pada tarikh ini. Batalkan pesanan dahulu jika benar-benar cuti.');
   const ex = F.dayMap(S).get(date);
   if (ex && ex.status === 'closed') { toast('Tarikh ini sudah ditandakan Cuti.'); return true; }
   if (ex && ex.status === 'open') {
@@ -167,6 +169,7 @@ async function markCuti(date) {
 }
 
 async function clearDay(date) {
+  if (F.ordersOn(S, date).length) throw new Error('Ada pesanan Kaunter pada tarikh ini. Batalkan pesanan di Kaunter dahulu.');
   if (!await ask({ title: 'Padam rekod hari ini?', msg: `Rekod jualan/cuti untuk ${fd(date)} akan dipadam. Tarikh ini akan jadi "Belum direkod".`, ok: 'Padam', danger: true })) return false;
   await delDay(date); toast('Rekod dipadam'); return true;
 }
@@ -178,8 +181,10 @@ function render() {
   if (!S.settings.setupDone) { renderSetup(); return; }
   $('#app').classList.remove('hidden');
   renderHeader();
-  const v = { utama: viewUtama, rekod: viewRekod, tabung: viewTabung, laporan: viewLaporan, tetapan: viewTetapan }[ui.view];
+  const v = { utama: viewUtama, rekod: viewRekod, tabung: viewTabung, laporan: viewLaporan, tetapan: viewTetapan, kaunter: viewKaunter }[ui.view];
   $('#view').innerHTML = v();
+  document.body.classList.toggle('k-mode', ui.view === 'kaunter');
+  renderCartBar();
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.view === ui.view));
   afterRender();
 }
@@ -216,20 +221,30 @@ function viewUtama() {
   if (ready.length) alerts.push(`<button class="alert gold" data-act="go" data-arg="tabung">🗓️ <div><b>${ready.length} agihan mingguan menunggu pengesahan.</b><br>Tekan untuk semak & sahkan.</div></button>`);
   if (backupDue()) alerts.push(`<button class="alert blue" data-act="backup">💾 <div><b>Masa untuk buat sandaran data.</b><br>${s.lastBackup ? 'Sandaran terakhir: ' + fd(s.lastBackup.slice(0, 10)) : 'Belum pernah buat sandaran.'} Tekan untuk sandaran sekarang.</div></button>`);
   if (!pctOk()) alerts.push(`<button class="alert red" data-act="go" data-arg="tetapan">${ICON.warn} <div><b>Peratus agihan tabung tidak berjumlah 100%.</b><br>Agihan mingguan tidak boleh disahkan. Tekan untuk betulkan di Tetapan.</div></button>`);
+  const oldUnpaid = F.unpaidOrders(S).filter(o => o.date < t);
+  if (oldUnpaid.length) alerts.push(`<button class="alert red" data-act="go" data-arg="kaunter">${ICON.warn} <div><b>${oldUnpaid.length} pesanan dari hari sebelumnya belum dibayar</b> (${rm(oldUnpaid.reduce((a, o) => a + o.total, 0))}). Tekan untuk semak di Kaunter.</div></button>`);
   if (s.demo) alerts.push(`<div class="alert grey">🧪 <div>Anda sedang menggunakan <b>data demo</b>. Kosongkan di Tetapan sebelum guna sebenar.</div></div>`);
 
   let todayCard;
-  if (today && today.status === 'open') {
+  const nOrd = F.ordersOn(S, t).length;
+  if (s.posEnabled && ((s.menu || []).some(m => !m.hidden) || nOrd) && !(today && today.status === 'closed')) {
+    todayCard = `<div class="today ${nOrd ? 'done' : ''}"><div class="lbl">Jualan Hari Ini · ${F.DAY_NAMES[F.dow(t)]}</div><div class="big">${rm(today ? today.sales : 0)}</div>
+      <div class="hint">${nOrd ? `${nOrd} pesanan melalui Kaunter` : today ? 'Direkod secara manual' : 'Belum ada jualan direkod'}${s.queueEnabled && F.queueOrders(S).length ? ` · 🟠 <b>${F.queueOrders(S).length} dalam giliran</b>` : ''}${F.unpaidOrders(S).length ? ` · ${F.unpaidOrders(S).length} belum bayar` : ''}</div>
+      <button class="btn gold big-btn full" data-act="go" data-arg="kaunter">🧾 Buka Kaunter</button>
+      <div class="row2">${nOrd ? `<button class="btn ghost-w" data-act="daySheet" data-arg="${t}">Butiran hari ini</button>` : `<button class="btn ghost-w" data-act="salesSheet" data-arg="${t}">Rekod jumlah manual</button>`}${nOrd || today ? '' : `<button class="btn ghost-w" data-act="cuti" data-arg="${t}">Cuti</button>`}${today && !nOrd ? `<button class="btn ghost-w" data-act="daySheet" data-arg="${t}">Butiran</button>` : ''}</div>
+      ${!nOrd && !today && !s.operatingDows.includes(F.dow(t)) ? '<div class="hint">Hari ini biasanya cuti — tekan Cuti jika tidak berniaga.</div>' : ''}</div>`;
+  } else if (today && today.status === 'open') {
     todayCard = `<div class="today done"><div class="lbl">Jualan Hari Ini</div><div class="big">${rm(today.sales)}</div>
       <div class="row2"><button class="btn light" data-act="salesSheet" data-arg="${t}">Kemaskini</button><button class="btn ghost-w" data-act="daySheet" data-arg="${t}">Butiran hari ini</button></div></div>`;
   } else if (today && today.status === 'closed') {
     todayCard = `<div class="today closed"><div class="lbl">Hari Ini</div><div class="big">Cuti 🌙</div>
-      <div class="row2"><button class="btn light" data-act="salesSheet" data-arg="${t}">Tukar ke Berniaga</button></div></div>`;
+      <div class="row2">${s.posEnabled ? `<button class="btn light" data-act="go" data-arg="kaunter">🧾 Buka Kaunter</button>` : ''}<button class="btn light" data-act="salesSheet" data-arg="${t}">Tukar ke Berniaga</button></div></div>`;
   } else {
     todayCard = `<form class="today" id="todayForm" autocomplete="off"><div class="lbl">Jualan Hari Ini · ${F.DAY_NAMES[F.dow(t)]}</div>
       ${moneyInput('amt', null, 'id="todayAmt" aria-label="Jumlah jualan hari ini"')}
       <div class="row2"><button class="btn gold big-btn" type="submit">Simpan</button><button class="btn light big-btn" type="button" data-act="cuti" data-arg="${t}">Cuti</button></div>
-      ${s.operatingDows.includes(F.dow(t)) ? '' : '<div class="hint">Hari ini biasanya cuti — tekan Cuti, atau masukkan jualan jika berniaga.</div>'}</form>`;
+      ${s.operatingDows.includes(F.dow(t)) ? '' : '<div class="hint">Hari ini biasanya cuti — tekan Cuti, atau masukkan jualan jika berniaga.</div>'}
+      ${s.posEnabled ? '<button type="button" class="btn ghost-w full" data-act="go" data-arg="kaunter">🧾 Guna Kaunter (rekod setiap pesanan)</button>' : ''}</form>`;
   }
 
   const cmp = F.percentChange(mo.avg, pmo.avg);
@@ -252,8 +267,9 @@ function viewUtama() {
     ${kpi('Jualan bulan ini', rm(mo.sales), F.fmtMonth(ym))}
     ${kpi('Belanja perniagaan (bulan)', rm(mo.expenses), `${mo.purchaseCount} rekod belian`)}
     ${kpi('Modal tersedia (Tabung AGL)', rm(bal.AGL), bal.AGL >= s.minCapital ? `Lebihan atas minimum: ${rm(bal.AGL - s.minCapital)}` : 'Bawah minimum!', bal.AGL < s.minCapital ? 'bad' : '')}
-    ${kpi('Lebihan Tunai minggu ini', rm(wk.surplus), 'Jualan − belanja', wk.surplus < 0 ? 'bad' : 'good')}
-    ${kpi('Lebihan Tunai bulan ini', rm(mo.surplus), 'Jualan − belanja', mo.surplus < 0 ? 'bad' : 'good')}
+    ${kpi('Lebihan Tunai minggu ini', rm(wk.surplus), wk.otherIncome ? 'Jualan + sampingan − belanja' : 'Jualan − belanja', wk.surplus < 0 ? 'bad' : 'good')}
+    ${kpi('Lebihan Tunai bulan ini', rm(mo.surplus), mo.otherIncome ? 'Jualan + sampingan − belanja' : 'Jualan − belanja', mo.surplus < 0 ? 'bad' : 'good')}
+    ${mo.otherIncome ? kpi('Pendapatan sampingan (bulan)', rm(mo.otherIncome), Object.keys(mo.bySource).join(', ')) : ''}
     ${kpi('Purata jualan sehari', rm(mo.avg), 'Hari berniaga sahaja')}
     ${kpi('Hari berniaga / cuti', `${mo.opDays} / ${mo.closedDays}`, mo.unrecorded ? `${mo.unrecorded} hari belum direkod` : 'Semua hari direkod', mo.unrecorded ? 'warnc' : '')}
   </div>
@@ -317,8 +333,11 @@ function expSheet({ date = T(), edit = null, tab = null } = {}) {
   const bal = F.fundBalances(S).AGL;
   const cats = F.CATEGORIES.map(c => `<button type="button" class="chip ${edit && edit.category === c ? 'on' : ''}" data-cat="${esc(c)}">${esc(c)}</button>`).join('');
   openSheet(`<h3>${edit ? 'Edit rekod' : 'Rekod Modal / Kos'}</h3>
-    ${edit ? '' : `<div class="seg"><button class="${isKos ? 'on' : ''}" data-act="expTab" data-arg="kos">Belian / Kos</button><button class="${!isKos ? 'on' : ''}" data-act="expTab" data-arg="modal">Tambah Modal</button></div>`}
+    ${edit ? '' : recSeg(isKos ? 'kos' : 'modal')}
+    ${isKos && !edit ? `<div class="chips mode"><button type="button" class="chip on">Jumlah sahaja</button><button type="button" class="chip" data-act="plSheet" data-arg="${date}">📋 Senarai item (satu persatu)</button></div>` : ''}
     <form id="ef" autocomplete="off">
+      ${edit && edit.item !== undefined ? `<label class="fl">Item<input class="inp" name="item" maxlength="40" value="${esc(edit.item || '')}"></label>
+      <div class="row2"><label class="fl">Kuantiti<input class="inp" name="qty" inputmode="decimal" value="${edit.qty ?? ''}"></label><label class="fl">Unit<select class="inp" name="unit">${F.UNITS.map(u => `<option ${u === edit.unit ? 'selected' : ''}>${u}</option>`).join('')}</select></label></div>` : ''}
       <label class="fl">Tarikh<input type="date" name="date" class="inp" value="${edit ? edit.date : date}" max="${T()}" required></label>
       <label class="fl">${isKos ? 'Jumlah belian' : 'Jumlah modal tambahan (wang pemilik)'}</label>${moneyInput('amt', edit ? edit.amount : null)}
       ${isKos ? `<label class="fl">Kategori <span class="muted">(pilihan)</span></label><div class="chips" id="cats">${cats}</div>` : ''}
@@ -343,6 +362,11 @@ function expSheet({ date = T(), edit = null, tab = null } = {}) {
       }
       const t = edit ? { ...edit, date: d, amount, note, updatedAt: nowIso() } : { id: uid(), type: isKos ? 'expense' : 'capital_in', fund: 'AGL', date: d, amount, note, createdAt: nowIso() };
       if (isKos) t.category = cat;
+      if (edit && f.item) {
+        t.item = f.item.value.trim(); const q = f.qty.value.trim().replace(',', '.');
+        if (q && !(Number(q) > 0)) throw new Error('Kuantiti tidak sah.');
+        t.qty = q ? Number(q) : null; t.unit = q ? f.unit.value : '';
+      }
       await putTxn(t);
       const w = isKos ? weekWarning(d) : '';
       toast(w ? '✅ Disimpan. ' + w : `✅ ${isKos ? 'Belian' : 'Modal'} ${rm(amount)} disimpan`, w ? 'warn' : 'ok');
@@ -352,8 +376,106 @@ function expSheet({ date = T(), edit = null, tab = null } = {}) {
   });
 }
 
+/** 📋 Senarai item — copy a purchase receipt line by line. Saved as one expense per line (same groupId). */
+function purchaseListSheet(date = T()) {
+  if (!ui.plist) ui.plist = [{}, {}];
+  const pastItems = new Map();
+  for (const t of [...S.txns].sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''))) if (t.type === 'expense' && t.item) pastItems.set(t.item.toLowerCase(), t);
+  const names = [...new Set([...[...pastItems.values()].map(t => t.item), ...F.CATEGORIES.filter(c => c !== 'Lain-lain')])];
+  const rowHtml = (l, i) => `<div class="pl-row" data-i="${i}">
+      <div class="pl-a"><input class="inp" data-f="item" list="itemlist" maxlength="40" placeholder="Item ${i + 1} (cth: Ayam)" value="${esc(l.item || '')}">
+        <label class="money sm"><span>RM</span><input data-f="amount" inputmode="decimal" placeholder="0.00" value="${esc(l.amount || '')}"></label></div>
+      <div class="pl-b"><input class="inp" data-f="qty" inputmode="decimal" placeholder="Kuantiti" value="${esc(l.qty || '')}">
+        <select class="inp" data-f="unit">${F.UNITS.map(u => `<option ${u === (l.unit || 'kg') ? 'selected' : ''}>${u}</option>`).join('')}</select>
+        <select class="inp" data-f="category"><option value="">Kategori…</option>${F.CATEGORIES.map(c => `<option ${c === l.category ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+        <button type="button" class="btn tiny danger-o" data-del="${i}" aria-label="Buang baris">✕</button></div></div>`;
+  openSheet(`<h3>Rekod Modal / Kos</h3>${recSeg('kos')}
+    <div class="chips mode"><button type="button" class="chip" data-act="expTab" data-arg="kos">Jumlah sahaja</button><button type="button" class="chip on">📋 Senarai item (satu persatu)</button></div>
+    <form id="plf" autocomplete="off">
+      <div class="row2"><label class="fl">Tarikh<input type="date" name="date" class="inp" value="${date}" max="${T()}" required></label>
+        <label class="fl">Kedai / catatan<input name="note" class="inp" maxlength="60" placeholder="cth: Pasar borong"></label></div>
+      <datalist id="itemlist">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist>
+      <div id="plRows">${ui.plist.map(rowHtml).join('')}</div>
+      <button type="button" class="btn light full" id="plAdd">+ Tambah item</button>
+      <div class="rv strong pl-total"><span>Jumlah keseluruhan</span><b id="plTot">RM 0.00</b></div>
+      <div class="note-box small">Dibayar daripada <b>Tabung AGL</b> (baki ${rm(F.fundBalances(S).AGL)}). Setiap item direkod mengikut kategorinya. Kuantiti dan kategori adalah pilihan.</div>
+      <button class="btn primary big-btn full" type="submit">Simpan senarai</button></form>`, p => {
+    const f = $('#plf', p), box = $('#plRows', p);
+    const sync = () => { ui.plist = [...box.querySelectorAll('.pl-row')].map(r => Object.fromEntries([...r.querySelectorAll('[data-f]')].map(x => [x.dataset.f, x.value]))); };
+    const total = () => { let t = 0, bad = false; for (const l of ui.plist) { if (!l.amount) continue; const v = F.toSen(l.amount); if (isNaN(v)) bad = true; else t += v; } $('#plTot', p).textContent = bad ? 'Semak jumlah' : rm(t); };
+    const redraw = focusLast => { box.innerHTML = ui.plist.map(rowHtml).join(''); total(); if (focusLast) box.querySelector('.pl-row:last-child [data-f=item]').focus(); };
+    box.addEventListener('input', () => { sync(); total(); });
+    box.addEventListener('change', e => {
+      if (e.target.dataset.f !== 'item') return;
+      const r = e.target.closest('.pl-row'), name = e.target.value.trim().toLowerCase(), prev = pastItems.get(name);
+      const catSel = r.querySelector('[data-f=category]'), unitSel = r.querySelector('[data-f=unit]');
+      if (!catSel.value) catSel.value = prev ? (prev.category || '') : (F.CATEGORIES.find(c => c.toLowerCase() === name) || '');
+      if (prev && prev.unit) unitSel.value = prev.unit;
+      sync();
+    });
+    box.addEventListener('click', e => { const d = e.target.closest('[data-del]'); if (!d) return; sync(); ui.plist.splice(Number(d.dataset.del), 1); if (!ui.plist.length) ui.plist.push({}); redraw(); });
+    $('#plAdd', p).onclick = () => { sync(); ui.plist.push({ unit: 'kg' }); redraw(true); };
+    total(); setTimeout(() => box.querySelector('[data-f=item]').focus(), 250);
+    f.onsubmit = e => { e.preventDefault(); guarded(async () => {
+      sync();
+      const d = f.date.value; if (!F.isValidDate(d) || d > T()) throw new Error('Tarikh tidak sah atau akan datang.');
+      const lines = ui.plist.map((l, i) => {
+        const amount = l.amount ? F.toSen(l.amount) : 0;
+        if (l.amount && isNaN(amount)) throw new Error(`Baris ${i + 1}: jumlah tidak sah.`);
+        return { ...l, amount, qty: (l.qty || '').replace(',', '.') };
+      });
+      const rows = F.buildPurchaseLines(lines, { date: d, note: f.note.value.trim(), groupId: uid(), idFn: uid, nowIso: nowIso() });
+      const sumAll = rows.reduce((a, r) => a + r.amount, 0), bal = F.fundBalances(S).AGL;
+      if (sumAll > bal && !await ask({ title: 'Modal tidak mencukupi', msg: `Baki Tabung AGL hanya ${rm(bal)}. Jika anda guna wang sendiri, rekodkan juga "Tambah Modal". Simpan senarai ini?`, ok: 'Simpan juga' })) return;
+      await DB.write(rows.map(r => ({ store: 'txns', put: r })));
+      S.txns = S.txns.concat(rows); ui.plist = null;
+      const w = weekWarning(d);
+      toast(w ? '✅ Disimpan. ' + w : `✅ ${rows.length} item belian (${rm(sumAll)}) disimpan`, w ? 'warn' : 'ok');
+      closeSheet(); render();
+    }); };
+  });
+}
+
+const recSeg = on => `<div class="seg seg3"><button class="${on === 'kos' ? 'on' : ''}" data-act="expTab" data-arg="kos">Belian / Kos</button><button class="${on === 'modal' ? 'on' : ''}" data-act="expTab" data-arg="modal">Tambah Modal</button><button class="${on === 'lain' ? 'on' : ''}" data-act="incomeSheet">Pendapatan Lain</button></div>`;
+
+/** Pendapatan Sampingan — side income such as selling used cooking oil. */
+function incomeSheet({ date = T(), edit = null } = {}) {
+  const recent = [...new Set(S.txns.filter(t => t.type === 'other_income').sort((a, b) => (b.createdAt || b.date).localeCompare(a.createdAt || a.date)).map(t => t.category).filter(Boolean))];
+  const sources = [...new Set([...recent, 'Minyak terpakai'])].slice(0, 6);
+  openSheet(`<h3>${edit ? 'Edit pendapatan sampingan' : 'Pendapatan Sampingan'}</h3>
+    ${edit ? '' : recSeg('lain')}
+    <form id="oif" autocomplete="off">
+      <label class="fl">Tarikh<input type="date" name="date" class="inp" value="${edit ? edit.date : date}" max="${T()}" required></label>
+      <label class="fl">Sumber pendapatan<input name="src" class="inp" maxlength="40" required list="srclist" value="${esc(edit?.category || '')}" placeholder="cth: Minyak terpakai"></label>
+      <datalist id="srclist">${sources.map(x => `<option value="${esc(x)}">`).join('')}</datalist>
+      ${edit ? '' : `<div class="chips">${sources.map(x => `<button type="button" class="chip" data-src="${esc(x)}">${esc(x)}</button>`).join('')}</div>`}
+      <label class="fl">Jumlah diterima</label>${moneyInput('amt', edit ? edit.amount : null)}
+      <label class="fl">Catatan <span class="muted">(pilihan)</span><input name="note" class="inp" maxlength="80" value="${esc(edit?.note || '')}" placeholder="cth: 2 tong, dijual kepada pengumpul"></label>
+      <div class="note-box small">Dicatat <b>berasingan</b> daripada jualan makanan. Ia termasuk dalam <b>Lebihan Tunai</b> dan <b>agihan mingguan</b>, tetapi tidak dalam purata jualan harian.</div>
+      <button class="btn primary big-btn full" type="submit">Simpan</button>
+      ${edit ? '<button class="btn danger-o full" type="button" id="oiDel">Padam rekod ini</button>' : ''}
+    </form>`, p => {
+    const f = $('#oif', p);
+    p.querySelectorAll('[data-src]').forEach(b => b.onclick = () => { f.src.value = b.dataset.src; p.querySelectorAll('[data-src]').forEach(x => x.classList.toggle('on', x === b)); f.amt.focus(); });
+    if (!edit) setTimeout(() => (f.src.value ? f.amt : f.src).focus(), 250);
+    f.onsubmit = e => { e.preventDefault(); guarded(async () => {
+      const amount = readMoney(f, 'amt'), d = f.date.value, src = f.src.value.trim();
+      if (!src) throw new Error('Sila isi sumber pendapatan.');
+      if (!F.isValidDate(d) || d > T()) throw new Error('Tarikh tidak sah atau akan datang.');
+      const dup = !edit && S.txns.find(t => t.type === 'other_income' && t.date === d && t.amount === amount && t.category === src && Date.now() - Date.parse(t.createdAt || 0) < 120000);
+      if (dup && !await ask({ title: 'Rekod serupa?', msg: `${src} ${rm(amount)} pada ${fd(d)} baru sahaja disimpan. Simpan sekali lagi?`, ok: 'Simpan lagi' })) return;
+      const t = edit ? { ...edit, date: d, amount, category: src, note: f.note.value.trim(), updatedAt: nowIso() } : { id: uid(), type: 'other_income', fund: null, date: d, amount, category: src, note: f.note.value.trim(), createdAt: nowIso() };
+      await putTxn(t);
+      const w = weekWarning(d);
+      toast(w ? '✅ Disimpan. ' + w : `✅ Pendapatan sampingan ${rm(amount)} disimpan`, w ? 'warn' : 'ok');
+      closeSheet(); render();
+    }); };
+    if (edit) $('#oiDel', p).onclick = () => guarded(async () => { if (await deleteTxnFlow(edit)) { closeSheet(); render(); } });
+  });
+}
+
 async function deleteTxnFlow(t) {
-  const label = { expense: 'Belian', capital_in: 'Tambahan modal', capital_out: 'Pengeluaran modal', withdraw: 'Pengeluaran', deposit: 'Simpanan manual', opening: 'Baki permulaan' }[t.type];
+  const label = { expense: 'Belian', capital_in: 'Tambahan modal', capital_out: 'Pengeluaran modal', withdraw: 'Pengeluaran', deposit: 'Simpanan manual', opening: 'Baki permulaan', other_income: 'Pendapatan sampingan' }[t.type];
   if (!await ask({ title: 'Padam rekod?', msg: `${label} ${rm(t.amount)} pada ${fd(t.date)} akan dipadam dan semua baki dikira semula.`, ok: 'Padam', danger: true })) return false;
   if (t.type === 'withdraw' || t.type === 'capital_out') { /* restoring balance is always safe */ }
   await delTxn(t.id); toast('Rekod dipadam'); return true;
@@ -422,7 +544,9 @@ function daySheet(date) {
     ${future ? '<p class="muted">Tarikh akan datang — rekod hanya boleh dibuat pada atau selepas tarikh ini.</p>' : `
     <form id="df" autocomplete="off"><label class="fl">${d && d.status === 'open' ? 'Edit jualan' : 'Masukkan jualan'}</label>${moneyInput('amt', d && d.status === 'open' ? d.sales : null)}
       <div class="row2"><button class="btn primary" type="submit">Simpan Jualan</button><button class="btn light" type="button" id="dfCuti">Tandakan Cuti</button></div></form>
-    <button class="btn gold-o full" data-act="expSheetDate" data-arg="${date}">+ Rekod belian / kos pada tarikh ini</button>`}
+    <button class="btn gold-o full" data-act="expSheetDate" data-arg="${date}">+ Rekod belian / kos pada tarikh ini</button>
+    <button class="btn light full" data-act="incomeSheet" data-arg="${date}">+ Pendapatan sampingan pada tarikh ini</button>`}
+    ${F.ordersOn(S, date, { includeVoid: true }).length ? `<h4 class="sub">Pesanan Kaunter</h4><div class="list">${F.ordersOn(S, date, { includeVoid: true }).sort((a, b) => b.no - a.no).map(orderRow).join('')}</div>` : ''}
     <h4 class="sub">Transaksi hari ini</h4>
     ${exps.length ? `<div class="list">${exps.map(txnRow).join('')}</div>` : '<p class="muted small">Tiada transaksi lain.</p>'}
     ${d && !future ? `<button class="btn danger-o full" id="dfClear">Padam rekod jualan/cuti</button>` : ''}`, p => {
@@ -437,11 +561,12 @@ function daySheet(date) {
 
 function txnRow(t) {
   const map = {
-    expense: ['Belian', t.category || 'Tanpa kategori', -t.amount, 'b'],
+    expense: [t.item ? `Belian: ${esc(t.item)}${t.qty ? ` <span class="muted">${t.qty} ${esc(t.unit || '')}</span>` : ''}` : 'Belian', t.category || 'Tanpa kategori', -t.amount, 'b'],
     capital_in: ['Tambah modal', 'Tabung AGL', t.amount, 'g'],
     capital_out: ['Keluar modal', 'Tabung AGL' + (t.reason ? ' · ' + t.reason : ''), -t.amount, 'r'],
     withdraw: ['Pengeluaran', FN(t.fund) + (t.reason ? ' · ' + t.reason : ''), -t.amount, 'r'],
     deposit: ['Simpanan manual', FN(t.fund), t.amount, 'g'],
+    other_income: ['Pendapatan sampingan', t.category || 'Lain-lain', t.amount, 'g'],
     opening: ['Baki permulaan', FN(t.fund), t.amount, 'g']
   }[t.type];
   return `<div class="li" data-act="editTxn" data-arg="${esc(t.id)}"><div><b>${map[0]}</b><small>${fd(t.date)} · ${esc(map[1])}${t.note ? ' · ' + esc(t.note) : ''}</small></div><span class="amt ${map[3]}">${rm(map[2], { sign: true })}</span></div>`;
@@ -483,6 +608,7 @@ function viewRekod() {
   <div class="kpis three">${kpi('Jualan', rm(st.sales))}${kpi('Belanja', rm(st.expenses))}${kpi('Berniaga/Cuti', st.opDays + ' / ' + st.closedDays)}</div>
   ${unrecNonOp ? `<button class="btn light full" data-act="bulkCuti">Tandakan ${unrecNonOp} hari bukan-niaga yang belum direkod sebagai Cuti</button>` : ''}
   <div class="row2"><button class="btn primary" data-act="salesSheet" data-arg="${t}">+ Jualan</button><button class="btn gold" data-act="expSheet">+ Belian / Modal</button></div>
+  <button class="btn light full" data-act="incomeSheet">+ Pendapatan sampingan</button>
   <h2 class="sec">Transaksi ${F.fmtMonth(ym)}</h2>
   ${rows.length ? `<div class="list card">${rows.map(r => r.html).join('')}</div>` : '<p class="muted center">Tiada rekod bulan ini.</p>'}`;
 }
@@ -501,7 +627,7 @@ function viewTabung() {
   const pendHtml = proj.list.length ? proj.list.map((a, i) => `
     <div class="alloc ${a.ready ? '' : 'est'}">
       <div class="alloc-h"><b>${fd(a.start)} – ${fd(a.end)}</b>${a.ready ? '<span class="pill gold">Menunggu pengesahan</span>' : '<span class="pill">Anggaran · minggu semasa</span>'}</div>
-      <div class="alloc-g"><span>Jualan</span><b>${rm(a.sales)}</b><span>Belanja</span><b>${rm(a.expenses)}</b><span>Lebihan Tunai</span><b class="${a.surplus < 0 ? 'neg' : ''}">${rm(a.surplus)}</b></div>
+      <div class="alloc-g"><span>Jualan</span><b>${rm(a.sales)}</b>${a.otherIncome ? `<span>Pendapatan sampingan</span><b>${rm(a.otherIncome)}</b>` : ''}<span>Belanja</span><b>${rm(a.expenses)}</b><span>Lebihan Tunai</span><b class="${a.surplus < 0 ? 'neg' : ''}">${rm(a.surplus)}</b></div>
       <div class="bars">${allocBar(a)}</div>
       ${a.ready ? `<button class="btn primary full" data-act="allocReview" data-arg="${a.weekId}" ${i > 0 ? 'disabled' : ''}>${i > 0 ? 'Sahkan minggu sebelumnya dahulu' : 'Semak & Sahkan Agihan'}</button>` : '<p class="small muted">Agihan boleh disahkan pada hari Ahad atau selepas minggu tamat.</p>'}
     </div>`).join('') : '<p class="muted">Tiada agihan tertunda. Semua minggu sudah diagih.</p>';
@@ -512,7 +638,7 @@ function viewTabung() {
     return `<div class="li col"><div class="li-top"><div><b>${fd(a.start)} – ${fd(a.end)}</b><small>Disahkan ${fd(a.confirmedAt.slice(0, 10))} · ${Object.entries(a.pct).map(([k, v]) => `${short(k)} ${v}%`).join(' / ')}</small></div>
       ${latest && latest.weekId === a.weekId ? `<button class="btn tiny danger-o" data-act="allocUndo" data-arg="${a.weekId}">Batal</button>` : ''}</div>
       <div class="hist-g">${Object.keys(inflow).map(k => `<span style="color:${FC(k)};font-weight:700">${esc(short(k))} ${rm(inflow[k])}</span>`).join('')}</div>
-      ${dr.changed ? `<div class="alert red small">${ICON.warn}<div>Rekod minggu ini berubah selepas disahkan (jualan ${rm(dr.salesDiff, { sign: true })}, belanja ${rm(dr.expDiff, { sign: true })}). ${latest.weekId === a.weekId ? 'Tekan Batal dan sahkan semula untuk kira semula.' : 'Batalkan agihan minggu-minggu kemudian dahulu jika mahu kira semula.'}</div></div>` : ''}
+      ${dr.changed ? `<div class="alert red small">${ICON.warn}<div>Rekod minggu ini berubah selepas disahkan (jualan ${rm(dr.salesDiff, { sign: true })}, belanja ${rm(dr.expDiff, { sign: true })}${dr.otherDiff ? `, sampingan ${rm(dr.otherDiff, { sign: true })}` : ''}). ${latest.weekId === a.weekId ? 'Tekan Batal dan sahkan semula untuk kira semula.' : 'Batalkan agihan minggu-minggu kemudian dahulu jika mahu kira semula.'}</div></div>` : ''}
     </div>`;
   }).join('') : '<p class="muted small">Belum ada agihan disahkan.</p>';
 
@@ -576,6 +702,7 @@ function allocReview(weekId) {
   openSheet(`<h3>Semak Agihan Minggu</h3><p class="muted">${fdl(a.start)} – ${fdl(a.end)}</p>
     <div class="card rv-card">
       ${row('Jumlah jualan minggu ini', rm(a.sales))}
+      ${a.otherIncome ? row('Pendapatan sampingan minggu ini', rm(a.otherIncome)) + row('Jumlah wang masuk', rm(a.cashIn), 'strong') : ''}
       ${row('Belanja perniagaan minggu ini', rm(a.expenses))}
       ${row('Lebihan Tunai', rm(a.surplus), a.surplus < 0 ? 'neg' : 'strong')}
       ${a.unrecoveredBefore ? row('Modal belum dipulihkan (minggu lepas)', rm(a.unrecoveredBefore)) : ''}
@@ -644,7 +771,8 @@ function reportMonth(ym) {
   return `<div class="cal-nav"><button class="btn icon" data-act="repMove" data-arg="-1">‹</button><b>${F.fmtMonth(ym)}</b><button class="btn icon" data-act="repMove" data-arg="1">›</button></div>
   <div class="kpis">
     ${kpi('Jumlah jualan', rm(st.sales))}${kpi('Belanja perniagaan', rm(st.expenses))}
-    ${kpi('Lebihan Tunai', rm(st.surplus), 'Jualan − belanja tunai', st.surplus < 0 ? 'bad' : 'good')}
+    ${kpi('Lebihan Tunai', rm(st.surplus), st.otherIncome ? 'Jualan + sampingan − belanja' : 'Jualan − belanja tunai', st.surplus < 0 ? 'bad' : 'good')}
+    ${kpi('Pendapatan sampingan', rm(st.otherIncome), st.otherIncome ? Object.keys(st.bySource).length + ' sumber' : 'Tiada bulan ini')}
     ${kpi('Purata / hari berniaga', rm(st.avg))}
     ${kpi('Hari berniaga', String(st.opDays), `Cuti ${st.closedDays} · belum direkod ${st.unrecorded}`)}
     ${kpi('Jualan tertinggi', st.best ? rm(st.best.sales) : '—', st.best ? fdl(st.best.date) : '')}
@@ -656,8 +784,11 @@ function reportMonth(ym) {
   <h2 class="sec">Tabung bulan ini</h2>
   <div class="card table"><div class="tr th"><span>Tabung</span><span>Masuk</span><span>Keluar</span></div>
     ${Object.keys(flows).filter(f => !FI(f).archived || flows[f].in || flows[f].out).map(f => `<div class="tr"><span style="color:${FC(f)};font-weight:700">${esc(FN(f))}</span><span>${rm(flows[f].in)}</span><span>${rm(flows[f].out)}</span></div>`).join('')}</div>
+  ${st.otherIncome ? `<h2 class="sec">Pendapatan sampingan ikut sumber</h2><div class="card table">${Object.entries(st.bySource).sort((a, b) => b[1] - a[1]).map(([c, v]) => `<div class="tr two"><span>${esc(c)}</span><span>${rm(v)}</span></div>`).join('')}</div>` : ''}
+  ${(() => { const its = F.itemPurchaseStats(S, from, to); return its.length ? `<h2 class="sec">Item belian</h2><div class="card table"><div class="tr th"><span>Item</span><span>Kuantiti</span><span>Jumlah</span></div>${its.slice(0, 15).map(i => `<div class="tr"><span>${esc(i.item)}${i.perUnit ? `<br><small class="muted">${rm(i.perUnit)}/${esc(i.unit)}</small>` : ''}</span><span>${i.qty && !i.mixedUnits ? `${Math.round(i.qty * 100) / 100} ${esc(i.unit)}` : i.count + '×'}</span><span>${rm(i.total)}</span></div>`).join('')}</div>` : ''; })()}
   <h2 class="sec">Belanja ikut kategori</h2>
   <div class="card table">${cats.length ? cats.map(([c, v]) => `<div class="tr two"><span>${esc(c)}</span><span>${rm(v)}</span></div>`).join('') : '<p class="muted small">Tiada belanja.</p>'}</div>
+  ${posReportBlock(from, to)}
   ${inv ? inventoryBlock(inv) : ''}
   <button class="btn light full" data-act="print">🖨️ Cetak ringkasan ${F.fmtMonth(ym)}</button>`;
 }
@@ -694,7 +825,7 @@ function reportYear(y) {
   const wdChart = barChart({ labels: wd.map(x => F.DAY_SHORT[x.dow]), series: [{ name: 'Purata', color: COLORS.red, values: wd.map(x => x.avg) }], fmt });
 
   return `<div class="cal-nav"><button class="btn icon" data-act="yearMove" data-arg="-1">‹</button><b>${y}</b><button class="btn icon" data-act="yearMove" data-arg="1">›</button></div>
-  <div class="kpis">${kpi('Jualan tahunan', rm(tot.sales))}${kpi('Belanja tahunan', rm(tot.expenses))}${kpi('Lebihan Tunai', rm(tot.surplus), '', tot.surplus < 0 ? 'bad' : 'good')}${kpi('Hari berniaga', String(tot.opDays), 'Purata ' + rm(tot.avg))}</div>
+  <div class="kpis">${kpi('Jualan tahunan', rm(tot.sales))}${kpi('Pendapatan sampingan', rm(tot.otherIncome))}${kpi('Belanja tahunan', rm(tot.expenses))}${kpi('Lebihan Tunai', rm(tot.surplus), '', tot.surplus < 0 ? 'bad' : 'good')}${kpi('Hari berniaga', String(tot.opDays), 'Purata ' + rm(tot.avg))}</div>
   <h2 class="sec">Trend jualan bulanan</h2>${trend}
   <h2 class="sec">Agihan tabung (${y})</h2>${dn}
   <h2 class="sec">Pertumbuhan tabung simpanan</h2>${salam}
@@ -712,6 +843,7 @@ function exportBlock() {
     <button class="btn light" data-act="csv" data-arg="daily">📄 Jualan harian (CSV)</button>
     <button class="btn light" data-act="csv" data-arg="monthly">📄 Ringkasan bulanan (CSV)</button>
     <button class="btn light" data-act="csv" data-arg="alloc">📄 Agihan mingguan (CSV)</button>
+    <button class="btn light" data-act="csv" data-arg="orders">📄 Pesanan Kaunter (CSV)</button>
     <p class="small muted">Fail CSV boleh dibuka terus dengan Microsoft Excel atau Google Sheets.</p></div>`;
 }
 
@@ -730,12 +862,19 @@ function toCSV(rows) { return '﻿' + rows.map(r => r.map(csvCell).join(',')).jo
 function exportCSV(kind) {
   const t = T(), stamp = t.replace(/-/g, '');
   let rows, name;
+  if (kind === 'orders') {
+    rows = [['Tarikh', 'Masa', 'No pesanan', 'Item', 'Kuantiti', 'Harga (RM)', 'Jumlah item (RM)', 'Jumlah pesanan (RM)', 'Bayaran', 'Status']];
+    for (const o of [...S.orders].sort((a, b) => a.date.localeCompare(b.date) || a.no - b.no))
+      for (const l of o.items) rows.push([fd(o.date), hhmm(o.time), o.no, l.name, l.qty, num(l.price), num(l.price * l.qty), num(o.total), F.PAY_METHODS[o.pay] || o.pay, o.void ? 'Dibatalkan: ' + (o.voidReason || '') : 'OK']);
+    name = `AGL-pesanan-kaunter-${stamp}.csv`;
+    download(name, toCSV(rows), 'text/csv;charset=utf-8'); toast('Fail CSV dimuat turun', 'ok'); return;
+  }
   if (kind === 'txn') {
     rows = [['Tarikh', 'Jenis', 'Tabung', 'Kategori', 'Jumlah (RM)', 'Catatan/Sebab']];
     const all = [];
     for (const d of S.days) all.push([d.date, d.status === 'open' ? 'Jualan' : 'Cuti', '', '', d.status === 'open' ? num(d.sales) : '0.00', '']);
-    const tn = { opening: 'Baki permulaan', capital_in: 'Tambah modal', expense: 'Belian/Kos', capital_out: 'Keluar modal', withdraw: 'Pengeluaran', deposit: 'Simpanan manual' };
-    for (const x of S.txns) all.push([x.date, tn[x.type], x.fund ? FN(x.fund) : '', x.category || '', num(['opening', 'capital_in', 'deposit'].includes(x.type) ? x.amount : -x.amount), x.note || x.reason || '']);
+    const tn = { opening: 'Baki permulaan', capital_in: 'Tambah modal', expense: 'Belian/Kos', capital_out: 'Keluar modal', withdraw: 'Pengeluaran', deposit: 'Simpanan manual', other_income: 'Pendapatan sampingan' };
+    for (const x of S.txns) all.push([x.date, tn[x.type], x.fund ? FN(x.fund) : '', x.category || '', num(['opening', 'capital_in', 'deposit', 'other_income'].includes(x.type) ? x.amount : -x.amount), [x.item ? `${x.item}${x.qty ? ` ${x.qty} ${x.unit || ''}` : ''}` : '', x.note || x.reason || ''].filter(Boolean).join(' · ')]);
     for (const a of S.allocations) {
       all.push([a.end, 'Agihan: pemulihan modal', 'Tabung AGL', '', num(a.recovery + a.topup), `Minggu ${a.start}`]);
       const to = F.allocTo(a);
@@ -748,19 +887,19 @@ function exportCSV(kind) {
     for (const d of [...S.days].sort((a, b) => a.date.localeCompare(b.date))) rows.push([fd(d.date), F.DAY_NAMES[F.dow(d.date)], d.status === 'open' ? 'Berniaga' : 'Cuti', num(F.daySales(d))]);
     name = `AGL-jualan-harian-${stamp}.csv`;
   } else if (kind === 'monthly') {
-    rows = [['Bulan', 'Jualan (RM)', 'Belanja (RM)', 'Lebihan Tunai (RM)', 'Hari Berniaga', 'Hari Cuti', 'Belum Direkod', 'Purata Sehari (RM)']];
+    rows = [['Bulan', 'Jualan (RM)', 'Pendapatan Sampingan (RM)', 'Belanja (RM)', 'Lebihan Tunai (RM)', 'Hari Berniaga', 'Hari Cuti', 'Belum Direkod', 'Purata Sehari (RM)']];
     const firstM = [...S.days.map(d => d.date), ...S.txns.map(x => x.date)].sort()[0];
     if (firstM) for (let m = F.monthKey(firstM); m <= F.monthKey(t); m = F.addMonths(m, 1)) {
       const s = F.rangeStats(S, F.monthStart(m), F.monthEnd(m), t);
-      rows.push([F.fmtMonth(m), num(s.sales), num(s.expenses), num(s.surplus), s.opDays, s.closedDays, s.unrecorded, num(s.avg)]);
+      rows.push([F.fmtMonth(m), num(s.sales), num(s.otherIncome), num(s.expenses), num(s.surplus), s.opDays, s.closedDays, s.unrecorded, num(s.avg)]);
     }
     name = `AGL-ringkasan-bulanan-${stamp}.csv`;
   } else {
     const ids = F.fundIds(S, { all: true });
-    rows = [['Minggu mula', 'Minggu akhir', 'Jualan', 'Belanja', 'Lebihan Tunai', 'Pemulihan modal', 'Tambah modal min.', ...ids.map(k => k === 'AGL' ? 'AGL simpanan' : FN(k)), 'Modal belum pulih', 'Peratus', 'Disahkan']];
+    rows = [['Minggu mula', 'Minggu akhir', 'Jualan', 'Pendapatan sampingan', 'Belanja', 'Lebihan Tunai', 'Pemulihan modal', 'Tambah modal min.', ...ids.map(k => k === 'AGL' ? 'AGL simpanan' : FN(k)), 'Modal belum pulih', 'Peratus', 'Disahkan']];
     for (const a of [...S.allocations].sort((x, y) => x.weekId.localeCompare(y.weekId))) {
       const to = F.allocTo(a);
-      rows.push([fd(a.start), fd(a.end), num(a.sales), num(a.expenses), num(a.surplus), num(a.recovery), num(a.topup), ...ids.map(k => num(to[k] || 0)), num(a.unrecoveredAfter), Object.entries(a.pct).map(([k, v]) => `${short(k)} ${v}%`).join(' / '), fd(a.confirmedAt.slice(0, 10))]);
+      rows.push([fd(a.start), fd(a.end), num(a.sales), num(a.otherIncome || 0), num(a.expenses), num(a.surplus), num(a.recovery), num(a.topup), ...ids.map(k => num(to[k] || 0)), num(a.unrecoveredAfter), Object.entries(a.pct).map(([k, v]) => `${short(k)} ${v}%`).join(' / '), fd(a.confirmedAt.slice(0, 10))]);
     }
     name = `AGL-agihan-${stamp}.csv`;
   }
@@ -775,14 +914,14 @@ function printMonth(ym) {
   const r = (l, v) => `<tr><td>${l}</td><td class="r">${v}</td></tr>`;
   $('#print').innerHTML = `<h1>${esc(s.businessName.toUpperCase())}</h1><h2>Ringkasan Kewangan Bulanan — ${F.fmtMonth(ym)}</h2>
     <p>Dicetak: ${fd(t)}</p>
-    <table>${r('Jumlah jualan', rm(st.sales))}${r('Belanja perniagaan', rm(st.expenses))}${r('<b>Lebihan Tunai</b>', '<b>' + rm(st.surplus) + '</b>')}
+    <table>${r('Jumlah jualan', rm(st.sales))}${r('Pendapatan sampingan', rm(st.otherIncome))}${Object.entries(st.bySource).map(([c, v]) => r('&nbsp;&nbsp;• ' + esc(c), rm(v))).join('')}${r('Belanja perniagaan', rm(st.expenses))}${r('<b>Lebihan Tunai</b>', '<b>' + rm(st.surplus) + '</b>')}
     ${r('Hari berniaga / cuti / belum direkod', `${st.opDays} / ${st.closedDays} / ${st.unrecorded}`)}${r('Purata jualan sehari', rm(st.avg))}
     ${r('Jualan tertinggi', st.best ? `${rm(st.best.sales)} (${fd(st.best.date)})` : '-')}${r('Pemulihan modal', rm(at.recovery + at.topup))}</table>
     <h3>Tabung</h3><table><tr><th>Tabung</th><th class="r">Masuk</th><th class="r">Keluar</th><th class="r">Baki akhir</th></tr>
     ${Object.keys(flows).filter(f => !FI(f).archived || bal[f] || flows[f].in || flows[f].out).map(f => `<tr><td>${esc(FN(f))}</td><td class="r">${rm(flows[f].in)}</td><td class="r">${rm(flows[f].out)}</td><td class="r">${rm(bal[f] || 0)}</td></tr>`).join('')}</table>
     <h3>Belanja ikut kategori</h3><table>${Object.entries(st.byCat).map(([c, v]) => r(esc(c), rm(v))).join('') || '<tr><td>Tiada</td></tr>'}</table>
     <h3>Jualan harian</h3><table><tr><th>Tarikh</th><th>Status</th><th class="r">Jualan</th></tr>${F.dateRange(from, to).map(d => { const x = dm.get(d); return x ? `<tr><td>${fdl(d)}</td><td>${x.status === 'open' ? 'Berniaga' : 'Cuti'}</td><td class="r">${x.status === 'open' ? rm(x.sales) : '-'}</td></tr>` : ''; }).join('')}</table>
-    <p class="pn">"Lebihan Tunai" = jualan tolak belanja tunai, bukan semestinya untung bersih perakaunan.</p>`;
+    <p class="pn">"Lebihan Tunai" = jualan + pendapatan sampingan tolak belanja tunai, bukan semestinya untung bersih perakaunan.</p>`;
   setTimeout(() => window.print(), 100);
 }
 
@@ -794,7 +933,7 @@ async function sha256Hex(str) {
 
 async function makeBackup() {
   const settings = { ...S.settings, pinHash: null, pinSalt: null }; // PIN stays on this phone only
-  const data = { settings, days: S.days, txns: S.txns, allocations: S.allocations, stock: S.stock };
+  const data = { settings, days: S.days, txns: S.txns, allocations: S.allocations, stock: S.stock, orders: S.orders };
   const body = JSON.stringify(data);
   const pkg = { app: 'AGL-Smart-Finance', format: 1, appVersion: APP_VERSION, exportedAt: nowIso(), counts: { days: S.days.length, txns: S.txns.length, allocations: S.allocations.length }, checksum: await sha256Hex(body), data };
   const name = `AGL-sandaran-${T()}.json`;
@@ -819,10 +958,10 @@ async function restoreBackup(file) {
   if (errs.length) throw new Error('Sandaran tidak sah: ' + errs.join(' '));
   const d = pkg.data, dates = [...d.days.map(x => x.date), ...d.txns.map(x => x.date)].sort();
   const ok = await ask({ title: 'Pulihkan sandaran?', danger: true, ok: 'Gantikan semua data', typeWord: 'PULIH',
-    html: `<div class="note-box small">Sandaran: <b>${fd(pkg.exportedAt.slice(0, 10))}</b><br>${d.days.length} rekod hari · ${d.txns.length} transaksi · ${d.allocations.length} agihan<br>Tempoh: ${dates.length ? fd(dates[0]) + ' – ' + fd(dates[dates.length - 1]) : '-'}</div><p><b>Semua data sedia ada dalam telefon ini akan diganti.</b> Buat sandaran data semasa dahulu jika perlu.</p>` });
+    html: `<div class="note-box small">Sandaran: <b>${fd(pkg.exportedAt.slice(0, 10))}</b><br>${d.days.length} rekod hari · ${d.txns.length} transaksi · ${d.allocations.length} agihan · ${(d.orders || []).length} pesanan kaunter<br>Tempoh: ${dates.length ? fd(dates[0]) + ' – ' + fd(dates[dates.length - 1]) : '-'}</div><p><b>Semua data sedia ada dalam telefon ini akan diganti.</b> Buat sandaran data semasa dahulu jika perlu.</p>` });
   if (!ok) return;
   const settings = { ...F.normalizeSettings(d.settings), pinHash: S.settings.pinHash, pinSalt: S.settings.pinSalt, pinLen: S.settings.pinLen, lastBackup: pkg.exportedAt };
-  await DB.replaceAll({ days: d.days, txns: d.txns, allocations: d.allocations, stock: d.stock, kv: [{ key: 'settings', value: settings }] });
+  await DB.replaceAll({ days: d.days, txns: d.txns, allocations: d.allocations, stock: d.stock, orders: d.orders || [], kv: [{ key: 'settings', value: settings }] });
   await loadState(); ui.view = 'utama'; closeSheet(); render(); toast('✅ Data berjaya dipulihkan', 'ok');
 }
 
@@ -917,6 +1056,14 @@ function viewTetapan() {
     <label class="fl">Tema<select class="inp" name="theme"><option value="auto" ${s.theme === 'auto' ? 'selected' : ''}>Ikut telefon</option><option value="light" ${s.theme === 'light' ? 'selected' : ''}>Cerah</option><option value="dark" ${s.theme === 'dark' ? 'selected' : ''}>Gelap</option></select></label>
     <button class="btn primary full">Simpan</button></form>
 
+  <h2 class="sec">Kaunter (POS) & Menu</h2>
+  <div class="card">
+    <label class="toggle"><input type="checkbox" id="posOn" ${s.posEnabled ? 'checked' : ''}><span>Guna mod Kaunter di skrin Utama</span></label>
+    <label class="toggle"><input type="checkbox" id="qOn" ${s.queueEnabled ? 'checked' : ''}><span>Guna Giliran (pesanan menunggu → Selesai) & "bayar nanti"</span></label>
+    <div class="list">${(s.menu || []).map(m => `<div class="li" data-act="menuEdit" data-arg="${m.id}"><div><b>${esc(m.name)}${m.hidden ? ' <span class="pill">Tersembunyi</span>' : ''}</b><small>${esc(m.cat || 'Lain-lain')}</small></div><span class="amt">${rm(m.price)}</span></div>`).join('') || '<p class="small muted">Belum ada item menu.</p>'}</div>
+    <button class="btn gold full" data-act="menuNew">+ Tambah item menu</button>
+    <p class="small muted">Tukar harga hanya memberi kesan kepada pesanan baharu. Pesanan lama kekal dengan harga asal.</p></div>
+
   <h2 class="sec">Senarai Tabung</h2>
   <div class="card list">${F.fundList(S, { all: true }).map(f => `<div class="li" data-act="fundEdit" data-arg="${f.id}"><div><b>${dot(f.id)}${esc(f.name)}${lockIc(f.id)}${f.archived ? ' <span class="pill">Arkib</span>' : ''}</b><small>${esc(f.purpose || '')}${f.archived ? '' : ' · ' + (s.pct[f.id] || 0) + '% agihan'}${f.target ? ' · sasaran ' + rm(f.target) : ''}</small></div><span class="amt">${rm(F.fundBalances(S)[f.id] || 0)}</span></div>`).join('')}
     <button class="btn gold full" data-act="fundNew">+ Tambah Tabung</button>
@@ -955,6 +1102,8 @@ function viewTetapan() {
 function bindSettingsForms() {
   if (ui.view !== 'tetapan') return;
   const s = S.settings;
+  const qo = $('#qOn'); if (qo) qo.onchange = () => guarded(async () => { s.queueEnabled = qo.checked; await saveSettings(); toast(qo.checked ? 'Giliran diaktifkan' : 'Giliran dimatikan', 'ok'); });
+  const po = $('#posOn'); if (po) po.onchange = () => guarded(async () => { s.posEnabled = po.checked; await saveSettings(); toast(po.checked ? 'Mod Kaunter diaktifkan' : 'Mod Kaunter dimatikan', 'ok'); });
   const on = (id, fn, after) => { const f = $(id); if (f) f.onsubmit = e => { e.preventDefault(); guarded(async () => { await fn(f); await saveSettings(); if (after) await after(); toast('✅ Tetapan disimpan', 'ok'); applyTheme(); render(); }); }; };
   on('#setBiz', f => { s.businessName = f.name.value.trim() || 'Ayam Gunting Ledang'; s.shortName = f.short.value.trim().toUpperCase() || 'AGL'; });
   const pf = $('#setPct');
@@ -1073,6 +1222,254 @@ function editOpening(t) {
 }
 
 /* ================================================================== */
+/* Kaunter (POS)                                                       */
+/* ================================================================== */
+const hhmm = iso => { try { return new Intl.DateTimeFormat('en-GB', { timeZone: F.TZ, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(iso)); } catch { return ''; } };
+const cartTotal = () => F.cartTotal(ui.cart);
+const cartQty = () => ui.cart.reduce((a, l) => a + l.qty, 0);
+
+function viewKaunter() {
+  const t = T(), s = S.settings;
+  const menu = (s.menu || []).filter(m => !m.hidden);
+  const cats = ['Semua', ...new Set(menu.map(m => m.cat || 'Lain-lain'))];
+  if (!cats.includes(ui.kCat)) ui.kCat = 'Semua';
+  const list = menu.filter(m => ui.kCat === 'Semua' || (m.cat || 'Lain-lain') === ui.kCat);
+  const today = F.posDayTotal(S, t), all = F.ordersOn(S, t, { includeVoid: true }).sort((a, b) => b.no - a.no);
+  const queue = F.queueOrders(S);
+  if (!s.queueEnabled && ui.kTab === 'queue') ui.kTab = 'menu';
+  const inCart = id => (ui.cart.find(l => l.mid === id) || {}).qty || 0;
+  const top = `<div class="k-top"><div><b>🧾 Kaunter</b><small>${fdl(t)}</small></div><div class="k-sum"><small>Jualan hari ini</small><b>${rm(today)}</b><small>${F.ordersOn(S, t).length} pesanan</small></div></div>
+    <div class="seg seg3"><button class="${ui.kTab === 'menu' ? 'on' : ''}" data-act="kTab" data-arg="menu">Menu</button>${s.queueEnabled ? `<button class="${ui.kTab === 'queue' ? 'on' : ''} ${queue.length ? 'has-q' : ''}" data-act="kTab" data-arg="queue">Giliran (${queue.length})</button>` : ''}<button class="${ui.kTab === 'orders' ? 'on' : ''}" data-act="kTab" data-arg="orders">Pesanan (${all.length})</button></div>`;
+  if (ui.kTab === 'queue') return top + (queue.length ? `<div class="q-list">${queue.map(queueCard).join('')}</div><p class="small muted center">Siapkan ikut turutan. Pesanan paling lama di atas.</p>` : '<div class="card center"><p><b>Tiada pesanan menunggu 👍</b></p><p class="small muted">Pesanan baharu akan muncul di sini mengikut turutan.</p></div>');
+  if (ui.kTab === 'orders') return top + (all.length ? `<div class="card list">${all.map(orderRow).join('')}</div>` : '<p class="muted center">Belum ada pesanan hari ini.</p>');
+  if (!menu.length) return top + `<div class="card center"><p><b>Belum ada menu.</b></p><p class="small muted">Tambah item jualan anda (nama & harga) untuk mula guna Kaunter.</p>
+    <button class="btn gold full" data-act="menuNew">+ Tambah item menu</button><button class="btn light full" data-act="kCustom">Jual item lain (harga sendiri)</button></div>`;
+  return top + (cats.length > 2 ? `<div class="chips k-cats">${cats.map(c => `<button class="chip ${ui.kCat === c ? 'on' : ''}" data-act="kCat" data-arg="${esc(c)}">${esc(c)}</button>`).join('')}</div>` : '')
+    + `<div class="k-grid">${list.map(m => `<button class="mi ${inCart(m.id) ? 'in' : ''}" data-act="kAdd" data-arg="${m.id}">${inCart(m.id) ? `<i>${inCart(m.id)}</i>` : ''}<b>${esc(m.name)}</b><span>${rm(m.price)}</span></button>`).join('')}
+      <button class="mi other" data-act="kCustom"><b>+ Item lain</b><span>harga sendiri</span></button></div>
+    <p class="small muted center">Sentuh item untuk tambah ke troli. Sentuh troli di bawah untuk ubah kuantiti.</p>
+    <div class="center"><button class="link" data-act="menuNew">+ Tambah item menu</button> · <button class="link" data-act="go" data-arg="tetapan">Urus menu</button></div>`;
+}
+
+function renderCartBar() {
+  const bar = $('#cartbar'); if (!bar) return;
+  const show = ui.view === 'kaunter' && ui.cart.length && !ui.locked;
+  bar.classList.toggle('show', !!show);
+  if (show) bar.innerHTML = `<button class="cb-info" data-act="kCart"><span>🛒 ${cartQty()} item${ui.cartNote ? ' · 📝' : ''}</span><b>${rm(cartTotal())}</b></button>${S.settings.queueEnabled ? '<button class="btn light cb-later" data-act="kLater">Order<small>bayar nanti</small></button>' : ''}<button class="btn gold" data-act="kPay">Bayar</button>`;
+}
+
+function cartSheet() {
+  if (!ui.cart.length) { closeSheet(); return; }
+  openSheet(`<h3>Troli</h3><div class="list">${ui.cart.map((l, i) => `<div class="li cart-li"><div><b>${esc(l.name)}</b><small>${rm(l.price)} seunit</small></div>
+      <div class="qty"><button class="btn tiny light" data-act="kQty" data-arg="${i}:-1">−</button><b>${l.qty}</b><button class="btn tiny light" data-act="kQty" data-arg="${i}:1">+</button></div><span class="amt">${rm(l.price * l.qty)}</span></div>`).join('')}</div>
+    <div class="rv strong"><span>Jumlah</span><b>${rm(cartTotal())}</b></div>
+    <label class="fl">Catatan pesanan <span class="muted">(pilihan)</span><input class="inp" id="cNote" maxlength="60" value="${esc(ui.cartNote)}" placeholder="cth: tak pedas, bungkus, meja 3"></label>
+    <div class="row2"><button class="btn danger-o" data-act="kClear">Kosongkan</button><button class="btn primary" data-act="kPay">Bayar ${rm(cartTotal())}</button></div>
+    ${S.settings.queueEnabled ? '<button class="btn light full" data-act="kLater">📝 Simpan order — bayar nanti</button>' : ''}`, p => { $('#cNote', p).oninput = e => { ui.cartNote = e.target.value; }; });
+}
+
+function customItemSheet() {
+  openSheet(`<h3>Item lain</h3><form id="cif" autocomplete="off">
+    <label class="fl">Nama item<input class="inp" name="name" maxlength="40" value="Item lain"></label>
+    <label class="fl">Harga seunit</label>${moneyInput('price')}
+    <label class="fl">Kuantiti<input class="inp" name="qty" type="number" inputmode="numeric" min="1" max="999" value="1"></label>
+    <button class="btn primary big-btn full">Tambah ke troli</button></form>`, p => {
+    const f = $('#cif', p); setTimeout(() => f.price.focus(), 250);
+    f.onsubmit = e => { e.preventDefault(); guarded(async () => {
+      const price = readMoney(f, 'price'); const qty = Math.round(Number(f.qty.value));
+      if (!(qty >= 1 && qty <= 999)) throw new Error('Kuantiti mesti 1 hingga 999.');
+      ui.cart.push({ mid: null, name: f.name.value.trim() || 'Item lain', price, qty }); closeSheet(); render();
+    }); };
+  });
+}
+
+/** Pay for the cart (new order) or for an existing unpaid order (orderId). finish = also mark Selesai. */
+function paySheet(orderId = null, { finish = false } = {}) {
+  const ex = orderId ? S.orders.find(o => o.id === orderId) : null;
+  if (!ex && !ui.cart.length) return;
+  const lines = ex ? ex.items : ui.cart;
+  const total = ex ? ex.total : cartTotal();
+  const quick = [total, ...[1000, 2000, 5000, 10000].filter(v => v > total)].slice(0, 5);
+  openSheet(`<h3>${ex ? `Bayaran pesanan #${ex.no}` : 'Bayaran'}</h3><div class="pay-total">${rm(total)}</div>
+    <p class="small muted center">${lines.map(l => `${l.qty} × ${esc(l.name)}`).join(' · ')}</p>
+    <div class="seg">${Object.entries(F.PAY_METHODS).map(([k, v]) => `<button type="button" class="${ui.kPay === k ? 'on' : ''}" data-pm="${k}">${v}</button>`).join('')}</div>
+    <form id="pyf" autocomplete="off">
+      <div id="cashBox" ${ui.kPay === 'tunai' ? '' : 'hidden'}>
+        <label class="fl">Wang diterima</label>${moneyInput('paid', total)}
+        <div class="chips quick">${quick.map(v => `<button type="button" class="chip" data-q="${v}">${v === total ? 'Tepat' : rm(v)}</button>`).join('')}</div>
+        <div class="change" id="chg"></div></div>
+      <button class="btn primary big-btn full" id="pyOk">${finish ? 'Sahkan Bayaran & Selesai' : 'Sahkan Bayaran'}</button></form>`, p => {
+    const f = $('#pyf', p);
+    const upd = () => {
+      const paid = F.toSen(f.paid.value), c = $('#chg', p);
+      if (isNaN(paid)) c.innerHTML = '<span class="neg">Jumlah tidak sah</span>';
+      else if (paid < total) c.innerHTML = `<span class="neg">Kurang ${rm(total - paid)}</span>`;
+      else c.innerHTML = `Baki untuk pelanggan: <b>${rm(paid - total)}</b>`;
+    };
+    f.paid.oninput = upd; upd();
+    p.querySelectorAll('[data-q]').forEach(b => b.onclick = () => { f.paid.value = F.senToInput(Number(b.dataset.q)); upd(); });
+    p.querySelectorAll('[data-pm]').forEach(b => b.onclick = () => { ui.kPay = b.dataset.pm; p.querySelectorAll('[data-pm]').forEach(x => x.classList.toggle('on', x === b)); $('#cashBox', p).hidden = ui.kPay !== 'tunai'; });
+    f.onsubmit = e => { e.preventDefault(); guarded(async () => {
+      let paid = null, change = null;
+      if (ui.kPay === 'tunai') {
+        paid = F.toSen(f.paid.value);
+        if (isNaN(paid)) throw new Error('Jumlah wang diterima tidak sah.');
+        if (paid < total) throw new Error(`Wang diterima kurang ${rm(total - paid)}.`);
+        change = paid - total;
+      }
+      let o;
+      if (ex) {
+        o = { ...ex, unpaid: false, pay: ui.kPay, paid, change, paidAt: nowIso(), ...(finish ? { status: 'done', doneAt: nowIso() } : {}) };
+      } else {
+        const t = T();
+        o = { id: uid(), date: t, no: F.nextOrderNo(S, t), time: nowIso(), items: ui.cart.map(l => ({ mid: l.mid, name: l.name, price: l.price, qty: l.qty })), total, pay: ui.kPay, paid, change, note: ui.cartNote.trim(), status: S.settings.queueEnabled ? 'queue' : 'done' };
+        ui.cart = []; ui.cartNote = '';
+      }
+      await saveOrder(o);
+      closeSheet(); render(); doneSheet(o, { finished: finish });
+    }); };
+  });
+}
+
+/** Save the cart as an order to pay later (goes straight into the Giliran). */
+async function saveLater() {
+  if (!ui.cart.length) return;
+  const t = T();
+  const o = { id: uid(), date: t, no: F.nextOrderNo(S, t), time: nowIso(), items: ui.cart.map(l => ({ mid: l.mid, name: l.name, price: l.price, qty: l.qty })), total: cartTotal(), pay: null, paid: null, change: null, unpaid: true, note: ui.cartNote.trim(), status: 'queue' };
+  await saveOrder(o);
+  ui.cart = []; ui.cartNote = ''; closeSheet(); render();
+  toast(`📝 Order #${o.no} masuk giliran · belum bayar ${rm(o.total)}`, 'ok');
+}
+
+async function finishOrder(id) {
+  const o = S.orders.find(x => x.id === id); if (!o) return;
+  if (!F.isPaid(o)) { paySheet(id, { finish: true }); return; }
+  await saveOrder({ ...o, status: 'done', doneAt: nowIso() });
+  closeSheet(); render(); toast(`✔ Pesanan #${o.no} selesai`, 'ok');
+}
+
+const minsAgo = iso => { const m = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 60000)); return m < 1 ? 'baru' : m < 60 ? `${m} min` : `${Math.floor(m / 60)}j ${m % 60}m`; };
+function queueCard(o) {
+  const paid = F.isPaid(o), m = Math.floor((Date.now() - Date.parse(o.time)) / 60000);
+  return `<div class="qcard ${paid ? '' : 'unpaid'} ${m >= 15 ? 'late' : ''}">
+    <div class="q-h"><b class="q-no">#${o.no}</b><span class="q-t">⏱ ${minsAgo(o.time)}</span>${o.date !== T() ? `<span class="pill">${fd(o.date)}</span>` : ''}
+      <span class="pill ${paid ? 'ok' : 'warn'}">${paid ? 'Sudah bayar' : 'Belum bayar ' + rm(o.total)}</span></div>
+    <ul class="q-items">${o.items.map(l => `<li><b>${l.qty}×</b> ${esc(l.name)}</li>`).join('')}</ul>
+    ${o.note ? `<div class="q-note">📝 ${esc(o.note)}</div>` : ''}
+    <div class="row2"><button class="btn light" data-act="kOrder" data-arg="${o.id}">Butiran</button><button class="btn ${paid ? 'primary' : 'gold'}" data-act="kDone" data-arg="${o.id}">${paid ? '✔ Selesai' : 'Bayar & Selesai'}</button></div></div>`;
+}
+
+/** Save an order and update that day's sales in ONE atomic write. */
+async function saveOrder(o) {
+  const date = o.date, ops = [{ store: 'orders', put: o }];
+  const orders = S.orders.filter(x => x.id !== o.id).concat(o);
+  const ex = F.dayMap(S).get(date);
+  let note = '';
+  // A manual total typed earlier today is kept as one order so nothing is lost or counted twice.
+  if (ex && ex.status === 'open' && ex.source !== 'pos' && ex.sales > 0 && !F.ordersOn(S, date, { includeVoid: true }).length) {
+    const m = { id: uid(), date, no: 0, time: nowIso(), items: [{ mid: null, name: 'Jualan manual (sebelum Kaunter)', price: ex.sales, qty: 1 }], total: ex.sales, pay: 'lain', manual: true, status: 'done' };
+    ops.push({ store: 'orders', put: m }); orders.push(m); note = ` Jualan manual ${rm(ex.sales)} dikekalkan sebagai pesanan #0.`;
+  }
+  if (ex && ex.status === 'closed') note = ' Hari ini ditukar daripada Cuti kepada Berniaga.';
+  const day = { date, status: 'open', sales: F.posDayTotal({ orders }, date), source: 'pos', updatedAt: nowIso() };
+  ops.push({ store: 'days', put: day });
+  await DB.write(ops);
+  S.orders = orders; S.days = S.days.filter(d => d.date !== date).concat(day);
+  const w = weekWarning(date);
+  if (note || w) toast(note + (w ? ' ' + w : ''), 'warn');
+}
+
+function receiptText(o) {
+  const s = S.settings;
+  const lines = o.items.map(l => `${l.qty} x ${l.name}  ${rm(l.price * l.qty)}`).join('\n');
+  return `*${s.businessName.toUpperCase()}*\nResit #${o.no} · ${fd(o.date)} ${hhmm(o.time)}\n\n${lines}\n\n*JUMLAH: ${rm(o.total)}*\n${F.isPaid(o) ? `Bayaran: ${F.PAY_METHODS[o.pay]}${o.pay === 'tunai' && o.paid !== null ? ` ${rm(o.paid)} · Baki ${rm(o.change)}` : ''}` : 'BELUM DIBAYAR'}${o.note ? '\nCatatan: ' + o.note : ''}${o.void ? '\n(PESANAN INI DIBATALKAN)' : ''}\n\nTerima kasih! 🍗`;
+}
+async function shareReceipt(o) {
+  const text = receiptText(o);
+  try { if (navigator.share) { await navigator.share({ text }); return; } } catch (e) { if (e.name === 'AbortError') return; }
+  window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank', 'noopener');
+}
+
+function doneSheet(o, { finished = false } = {}) {
+  const q = o.status === 'queue';
+  openSheet(`<div class="done-box"><div class="done-ic">✅</div><h3>Pesanan #${o.no} ${finished ? 'dibayar & selesai' : q ? 'masuk giliran' : 'disimpan'}</h3><div class="pay-total">${rm(o.total)}</div>
+    ${o.pay === 'tunai' ? `<div class="change big">Baki: <b>${rm(o.change)}</b></div>` : `<p class="muted">${F.PAY_METHODS[o.pay]}</p>`}
+    <p class="small muted">Jualan hari ini: <b>${rm(F.posDayTotal(S, T()))}</b>${S.settings.queueEnabled ? ` · Giliran: <b>${F.queueOrders(S).length}</b>` : ''}</p></div>
+    <div class="row2"><button class="btn light" id="dsShare">📤 Kongsi resit</button><button class="btn primary" data-act="closeSheet">${finished ? 'OK' : 'Pesanan baharu'}</button></div>`, p => {
+    $('#dsShare', p).onclick = () => shareReceipt(o);
+  });
+}
+
+function orderRow(o) {
+  const items = o.items.map(l => `${l.qty}× ${esc(l.name)}`).join(', ');
+  const st = o.void ? ' · DIBATALKAN' : (F.inQueue(o) ? ' · 🟠 Menunggu' : '') + (F.isPaid(o) ? '' : ' · Belum bayar');
+  return `<div class="li ${o.void ? 'void' : ''}" data-act="kOrder" data-arg="${o.id}"><div><b>#${o.no} · ${hhmm(o.time)}${st}</b><small>${items} · ${F.isPaid(o) ? (F.PAY_METHODS[o.pay] || o.pay) : 'bayar nanti'}${o.note ? ' · 📝 ' + esc(o.note) : ''}</small></div><span class="amt ${o.void ? 'muted' : F.isPaid(o) ? 'g' : 'b'}">${rm(o.total)}</span></div>`;
+}
+
+function orderSheet(id) {
+  const o = S.orders.find(x => x.id === id); if (!o) return;
+  openSheet(`<h3>Pesanan #${o.no}</h3><p class="muted">${fdl(o.date)} · ${hhmm(o.time)} · ${F.isPaid(o) ? (F.PAY_METHODS[o.pay] || o.pay) : '<b class="neg">Belum bayar</b>'}${F.inQueue(o) ? ' · 🟠 Menunggu ' + minsAgo(o.time) : ''}</p>
+    ${o.note ? `<div class="note-box small">📝 ${esc(o.note)}</div>` : ''}
+    ${o.void ? `<div class="alert red small">${ICON.warn}<div>Dibatalkan${o.voidReason ? ': ' + esc(o.voidReason) : ''}. Tidak dikira dalam jualan.</div></div>` : ''}
+    <div class="card rv-card">${o.items.map(l => `<div class="rv"><span>${l.qty} × ${esc(l.name)}</span><b>${rm(l.price * l.qty)}</b></div>`).join('')}
+      <div class="rv strong"><span>Jumlah</span><b>${rm(o.total)}</b></div>
+      ${o.pay === 'tunai' && o.paid !== null && o.paid !== undefined ? `<div class="rv"><span>Diterima / Baki</span><b>${rm(o.paid)} / ${rm(o.change)}</b></div>` : ''}</div>
+    ${!o.void && !F.isPaid(o) ? `<button class="btn gold big-btn full" data-act="kPayOrder" data-arg="${o.id}">Terima bayaran ${rm(o.total)}</button>` : ''}
+    ${!o.void && F.inQueue(o) ? `<button class="btn primary full" data-act="kDone" data-arg="${o.id}">${F.isPaid(o) ? '✔ Tandakan selesai' : 'Bayar & Selesai'}</button>` : ''}
+    ${!o.void && !F.inQueue(o) && S.settings.queueEnabled && o.date === T() && !o.manual ? `<button class="btn light full" data-act="kRequeue" data-arg="${o.id}">↩ Kembalikan ke giliran</button>` : ''}
+    <button class="btn light full" id="osShare">📤 Kongsi resit</button>
+    ${o.void ? '' : '<button class="btn danger-o full" id="osVoid">Batalkan pesanan</button>'}`, p => {
+    $('#osShare', p).onclick = () => shareReceipt(o);
+    const v = $('#osVoid', p);
+    if (v) v.onclick = () => guarded(async () => {
+      const reason = await ask({ title: `Batalkan pesanan #${o.no}?`, msg: `${rm(o.total)} akan ditolak daripada jualan ${fd(o.date)}. Rekod pesanan kekal untuk semakan.`, ok: 'Batalkan pesanan', danger: true, input: 'Sebab (cth: salah tekan, pelanggan batal)' });
+      if (!reason) return;
+      await saveOrder({ ...o, void: true, voidReason: reason, voidAt: nowIso() });
+      closeSheet(); render(); toast(`Pesanan #${o.no} dibatalkan`, 'warn');
+    });
+  });
+}
+
+function menuItemSheet(id) {
+  const s = S.settings, m = id ? s.menu.find(x => x.id === id) : { name: '', price: null, cat: '' };
+  const cats = [...new Set((s.menu || []).map(x => x.cat).filter(Boolean))];
+  openSheet(`<h3>${id ? 'Edit item' : 'Tambah item menu'}</h3><form id="mif" autocomplete="off">
+    <label class="fl">Nama item<input class="inp" name="name" maxlength="40" required value="${esc(m.name)}" placeholder="cth: Ayam Gunting Besar"></label>
+    <label class="fl">Harga</label>${moneyInput('price', m.price)}
+    <label class="fl">Kategori <span class="muted">(pilihan)</span><input class="inp" name="cat" maxlength="20" list="catlist" value="${esc(m.cat || '')}" placeholder="cth: Ayam, Minuman, Set"></label>
+    <datalist id="catlist">${cats.map(c => `<option value="${esc(c)}">`).join('')}</datalist>
+    ${id ? `<label class="toggle"><input type="checkbox" name="hidden" ${m.hidden ? 'checked' : ''}><span>Sembunyikan dari Kaunter (cth: habis stok)</span></label>` : ''}
+    <button class="btn primary big-btn full">${id ? 'Simpan' : 'Tambah'}</button>
+    ${id ? '<button type="button" class="btn danger-o full" id="miDel">Padam item</button>' : ''}</form>`, p => {
+    const f = $('#mif', p); if (!id) setTimeout(() => f.name.focus(), 250);
+    f.onsubmit = e => { e.preventDefault(); guarded(async () => {
+      const name = f.name.value.trim(); if (!name) throw new Error('Nama item wajib diisi.');
+      const price = readMoney(f, 'price');
+      if (s.menu.some(x => x.id !== id && x.name.toLowerCase() === name.toLowerCase())) throw new Error('Nama item sudah ada dalam menu.');
+      const item = { ...(id ? m : { id: uid() }), name, price, cat: f.cat.value.trim(), hidden: id ? f.hidden.checked : false };
+      s.menu = id ? s.menu.map(x => x.id === id ? item : x) : [...s.menu, item];
+      await saveSettings(); closeSheet(); render(); toast(id ? '✅ Item dikemas kini' : `✅ ${name} ditambah`, 'ok');
+    }); };
+    const d = $('#miDel', p);
+    if (d) d.onclick = () => guarded(async () => {
+      if (!await ask({ title: `Padam ${m.name}?`, msg: 'Pesanan lama yang mengandungi item ini tidak terjejas.', ok: 'Padam', danger: true })) return;
+      s.menu = s.menu.filter(x => x.id !== id); await saveSettings(); closeSheet(); render();
+    });
+  });
+}
+
+function posReportBlock(from, to) {
+  const st = F.posStats(S, from, to);
+  if (!st.orders && !st.voided) return '';
+  return `<h2 class="sec">Kaunter</h2>
+  <div class="kpis">${kpi('Bilangan pesanan', String(st.orders), st.voided ? `${st.voided} dibatalkan` : '')}${kpi('Purata setiap pesanan', rm(st.avgOrder))}
+    ${Object.entries(F.PAY_METHODS).map(([k, v]) => kpi(v, rm(st.pay[k] || 0), st.total ? Math.round((st.pay[k] || 0) / st.total * 100) + '% daripada kaunter' : '')).join('')}</div>
+  <h2 class="sec">Item terlaris</h2>
+  <div class="card table"><div class="tr th"><span>Item</span><span>Kuantiti</span><span>Jualan</span></div>
+    ${st.items.slice(0, 10).map(i => `<div class="tr"><span>${esc(i.name)}</span><span>${i.qty}</span><span>${rm(i.total)}</span></div>`).join('')}</div>`;
+}
+
+/* ================================================================== */
 /* First-time setup & demo data                                        */
 /* ================================================================== */
 function renderSetup() {
@@ -1123,12 +1520,14 @@ async function loadDemo() {
     if (w === 1 || w === 3 || w === 4 || (w === 6 && rnd() < 0.3)) days.push({ date: d, status: 'open', sales: Math.round((450 + rnd() * 400)) * 100 });
     else if (rnd() < 0.85) days.push({ date: d, status: 'closed', sales: 0 });
     if (w === 1) {
-      txns.push({ id: uid(), type: 'expense', fund: 'AGL', date: d, amount: Math.round(380 + rnd() * 80) * 100, category: 'Ayam', createdAt: nowIso(), note: 'Stok mingguan' });
+      const g = uid();
+      txns.push({ id: uid(), type: 'expense', fund: 'AGL', date: d, amount: Math.round(380 + rnd() * 80) * 100, category: 'Ayam', item: 'Ayam', qty: 40, unit: 'kg', groupId: g, createdAt: nowIso(), note: 'Pasar borong' });
       txns.push({ id: uid(), type: 'expense', fund: 'AGL', date: d, amount: Math.round(90 + rnd() * 40) * 100, category: 'Tepung', createdAt: nowIso() });
       txns.push({ id: uid(), type: 'expense', fund: 'AGL', date: d, amount: 6500, category: 'Minyak masak', createdAt: nowIso() });
       txns.push({ id: uid(), type: 'expense', fund: 'AGL', date: d, amount: 4000, category: 'Packaging', createdAt: nowIso() });
     }
     if (w === 3 && rnd() < 0.5) txns.push({ id: uid(), type: 'expense', fund: 'AGL', date: d, amount: 3200, category: 'Gas', createdAt: nowIso() });
+    if (w === 4 && rnd() < 0.35) txns.push({ id: uid(), type: 'other_income', fund: null, date: d, amount: 2500 + Math.round(rnd() * 20) * 100, category: 'Minyak terpakai', createdAt: nowIso() });
   }
   txns.push({ id: uid(), type: 'withdraw', fund: 'SUBUH', date: F.addDays(start, 16), amount: 25000, reason: 'Barang dapur', createdAt: nowIso() });
   const settings = { ...F.defaultSettings(), minCapital: 150000, setupDone: true, setupDate: start, demo: true };
@@ -1137,7 +1536,33 @@ async function loadDemo() {
   // confirm all finished weeks except the most recent one (so a pending allocation is visible)
   const weeks = F.unconfirmedWeeks(tmp, t).filter(w => F.addDays(w, 6) < t);
   for (const w of weeks.slice(0, -1)) tmp.allocations.push(F.confirmAllocation(tmp, w, t, nowIso()));
-  await DB.replaceAll({ days, txns, allocations: tmp.allocations, stock: [], kv: [{ key: 'settings', value: settings }] });
+  // Kaunter demo: sample menu + orders for the latest business days (prices are examples only)
+  settings.menu = [['Ayam Gunting Kecil', 500, 'Ayam'], ['Ayam Gunting Besar', 800, 'Ayam'], ['Set Ayam + Nasi', 1000, 'Set'], ['Air Sirap', 200, 'Minuman'], ['Teh O Ais', 250, 'Minuman'], ['Sos Tambahan', 50, 'Tambahan']]
+    .map(([name, price, cat]) => ({ id: uid(), name, price, cat }));
+  const orders = [];
+  for (const d of days.filter(x => x.status === 'open').slice(-2)) {
+    let no = 0, tot = 0;
+    while (tot < d.sales - 2000) {
+      const items = [];
+      for (const m of settings.menu) if (rnd() < 0.35) items.push({ mid: m.id, name: m.name, price: m.price, qty: 1 + Math.floor(rnd() * 3) });
+      if (!items.length) continue;
+      const total = F.cartTotal(items); tot += total; no++;
+      orders.push({ id: uid(), date: d.date, no, time: `${d.date}T${String(3 + Math.floor(no / 6)).padStart(2, '0')}:${String((no * 7) % 60).padStart(2, '0')}:00.000Z`, items, total, pay: rnd() < 0.6 ? 'tunai' : 'qr' });
+    }
+    d.sales = tot; d.source = 'pos';
+  }
+  // Giliran demo: three orders waiting today (one paid, two "bayar nanti")
+  const now = Date.now(), m0 = settings.menu;
+  const qo = [[9, [[m0[1], 2], [m0[3], 1]], false, ''], [5, [[m0[0], 3], [m0[5], 2]], true, 'tak pedas'], [1, [[m0[2], 1], [m0[4], 1]], true, 'bungkus']]
+    .map(([ago, its, unpaid, note], i) => { const items = its.map(([m, q]) => ({ mid: m.id, name: m.name, price: m.price, qty: q }));
+      return { id: uid(), date: t, no: i + 1, time: new Date(now - ago * 60000).toISOString(), items, total: F.cartTotal(items), pay: unpaid ? null : 'tunai', paid: unpaid ? null : F.cartTotal(items), change: unpaid ? null : 0, unpaid, note, status: 'queue' }; });
+  orders.push(...qo);
+  const di = days.findIndex(d => d.date === t);
+  const td = { date: t, status: 'open', sales: qo.filter(o => !o.unpaid).reduce((a, o) => a + o.total, 0), source: 'pos' };
+  if (di >= 0) days[di] = td; else days.push(td);
+  const tmp2 = { ...tmp, days }; tmp2.allocations = [];
+  for (const w of weeks.slice(0, -1)) tmp2.allocations.push(F.confirmAllocation(tmp2, w, t, nowIso()));
+  await DB.replaceAll({ days, txns, allocations: tmp2.allocations, stock: [], orders, kv: [{ key: 'settings', value: settings }] });
   await loadState(); toast('Data demo dimuatkan', 'ok');
 }
 
@@ -1151,7 +1576,7 @@ const ACTIONS = {
   wSheet: f => wSheet(f || null), wFund: f => wSheet(f),
   cuti: d => guarded(async () => { if (await markCuti(d)) render(); }),
   daySheet, fund: f => { ui.fund = f; if (ui.view !== 'tabung') ui.view = 'tabung'; render(); },
-  editTxn: id => { const t = S.txns.find(x => x.id === id); if (!t) return; closeSheet(); if (t.type === 'opening') editOpening(t); else if (t.type === 'expense' || t.type === 'capital_in') expSheet({ edit: t }); else guarded(async () => { if (await deleteTxnFlow(t)) render(); }); },
+  editTxn: id => { const t = S.txns.find(x => x.id === id); if (!t) return; closeSheet(); if (t.type === 'opening') editOpening(t); else if (t.type === 'other_income') incomeSheet({ edit: t }); else if (t.type === 'expense' || t.type === 'capital_in') expSheet({ edit: t }); else guarded(async () => { if (await deleteTxnFlow(t)) render(); }); },
   calMove: n => { ui.calMonth = F.addMonths(ui.calMonth, Number(n)); render(); },
   repMove: n => { ui.repMonth = F.addMonths(ui.repMonth, Number(n)); render(); },
   yearMove: n => { ui.repYear = String(Number(ui.repYear) + Number(n)); render(); },
@@ -1176,6 +1601,15 @@ const ACTIONS = {
   logoDel: () => guarded(async () => { S.settings.logo = null; await saveSettings(); render(); }),
   fxToggle: id => guarded(async () => { const f = S.settings.fixedExpenses.find(x => x.id === id); f.active = !f.active; if (f.active) { const ns = fxStart(f.day); if (ns > f.startMonth) f.startMonth = ns; } await saveSettings(); await applyFixedExpenses(); render(); }),
   fxDel: id => guarded(async () => { if (!await ask({ title: 'Buang belanja tetap?', msg: 'Rekod belanja yang sudah dibuat tidak dipadam.', ok: 'Buang', danger: true })) return; S.settings.fixedExpenses = S.settings.fixedExpenses.filter(x => x.id !== id); await saveSettings(); render(); }),
+  kAdd: id => { const m = S.settings.menu.find(x => x.id === id); if (!m) return; const l = ui.cart.find(x => x.mid === id); if (l) l.qty++; else ui.cart.push({ mid: id, name: m.name, price: m.price, qty: 1 }); render(); },
+  kQty: arg => { const [i, d] = arg.split(':'); const l = ui.cart[Number(i)]; if (!l) return; l.qty += Number(d); if (l.qty <= 0) ui.cart.splice(Number(i), 1); cartSheet(); render(); },
+  kCart: () => cartSheet(), kClear: () => { ui.cart = []; closeSheet(); render(); }, kPay: () => paySheet(),
+  kLater: () => guarded(saveLater), kDone: id => guarded(() => finishOrder(id)), kPayOrder: id => paySheet(id),
+  kRequeue: id => guarded(async () => { const o = S.orders.find(x => x.id === id); await saveOrder({ ...o, status: 'queue' }); closeSheet(); ui.kTab = 'queue'; render(); }),
+  kCustom: () => customItemSheet(), kTab: tb => { ui.kTab = tb; render(); }, kCat: c => { ui.kCat = c; render(); },
+  incomeSheet: d => incomeSheet({ date: d || T() }),
+  plSheet: d => purchaseListSheet(d || T()),
+  kOrder: id => orderSheet(id), menuNew: () => menuItemSheet(null), menuEdit: id => menuItemSheet(id),
   fundNew: () => fundSheet(null), fundEdit: id => fundSheet(id), deposit: id => depositSheet(id),
   pinSet: setPinFlow,
   pinDel: () => guarded(async () => { if (!await ask({ title: 'Buang PIN?', ok: 'Buang', danger: true })) return; S.settings.pinHash = S.settings.pinSalt = null; await saveSettings(); render(); toast('PIN dibuang'); }),
@@ -1240,6 +1674,7 @@ async function boot() {
       if (S.settings.setupDone && !ui.locked) applyFixedExpenses().then(() => { if (!$('#sheet').classList.contains('open')) render(); }); // date may have changed overnight
     }
   });
+  setInterval(() => { if (ui.view === 'kaunter' && ui.kTab === 'queue' && !ui.locked && !$('#sheet').classList.contains('open') && !$('#dialog').classList.contains('open')) render(); }, 30000);
   window.__agl = { S, F, version: APP_VERSION }; // for debugging/testing only (local)
 }
 boot();

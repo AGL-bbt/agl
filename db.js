@@ -4,9 +4,9 @@
  * Schema changes must only ADD stores/indexes in onupgradeneeded so app updates never delete records.
  */
 const DB_NAME = 'agl-finance';
-const DB_VERSION = 1;
-export const STORES = ['days', 'txns', 'allocations', 'stock', 'kv'];
-const KEYS = { days: 'date', txns: 'id', allocations: 'weekId', stock: 'month', kv: 'key' };
+const DB_VERSION = 2;
+export const STORES = ['days', 'txns', 'allocations', 'stock', 'kv', 'orders'];
+const KEYS = { days: 'date', txns: 'id', allocations: 'weekId', stock: 'month', kv: 'key', orders: 'id' };
 
 let dbp = null;
 
@@ -18,10 +18,14 @@ export function openDB() {
       const db = req.result;
       // Version 1 — initial schema. Future versions: add new `if (e.oldVersion < N)` blocks only.
       if (e.oldVersion < 1) {
-        for (const s of STORES) if (!db.objectStoreNames.contains(s)) {
+        for (const s of ['days', 'txns', 'allocations', 'stock', 'kv']) if (!db.objectStoreNames.contains(s)) {
           const os = db.createObjectStore(s, { keyPath: KEYS[s] });
           if (s === 'txns') os.createIndex('date', 'date');
         }
+      }
+      // Version 2 (app v1.2) — adds Kaunter (POS) orders. Existing stores are left untouched.
+      if (e.oldVersion < 2 && !db.objectStoreNames.contains('orders')) {
+        db.createObjectStore('orders', { keyPath: 'id' }).createIndex('date', 'date');
       }
     };
     req.onsuccess = () => {

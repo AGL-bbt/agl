@@ -51,6 +51,9 @@ export function defaultSettings() {
     pinHash: null, pinSalt: null,
     salamWithdrawEnabled: false,
     inventoryEnabled: false,
+    posEnabled: true,           // Kaunter (POS) mode
+    queueEnabled: true,         // Giliran: orders wait in a queue until marked Selesai
+    menu: [],                   // [{id, name, price (sen), cat, hidden}]
     openingStock: 0,
     setupDone: false,
     setupDate: null,
@@ -234,9 +237,14 @@ export function fundBalances(state, opts = {}) {
   return b;
 }
 
-/** Sales cash collected but not yet distributed through a confirmed weekly allocation. */
+/** Side income (Pendapatan Sampingan), e.g. selling used cooking oil. Kept separate from food sales. */
+export function otherIncomeInRange(state, from, to) { return state.txns.filter(t => t.type === 'other_income' && t.date >= from && t.date <= to); }
+export function otherIncomeTotal(state, from, to) { return sum(otherIncomeInRange(state, from, to), t => t.amount); }
+
+/** Sales + side income collected but not yet distributed through a confirmed weekly allocation. */
 export function pendingCash(state) {
-  return sum(state.days, daySales) - sum(state.allocations, a => a.sales);
+  const allIncome = sum(state.days, daySales) + sum(state.txns.filter(t => t.type === 'other_income'), t => t.amount);
+  return allIncome - sum(state.allocations, a => a.sales + (a.otherIncome || 0));
 }
 
 /* ------------------------------------------------------------------ */
@@ -263,14 +271,15 @@ export function computeAllocation(state, weekId, opts = {}) {
   const minCapital = opts.minCapital ?? s.minCapital ?? 0;
   const start = weekId, end = addDays(weekId, 6);
   const sales = salesInRange(state, start, end);
+  const otherIncome = otherIncomeTotal(state, start, end);  // Pendapatan Sampingan
   const expenses = expenseTotal(state, start, end);
-  const surplus = sales - expenses;                         // "Lebihan Tunai"
+  const surplus = sales + otherIncome - expenses;           // "Lebihan Tunai"
   const prev = previousAllocation(state, weekId);
   const unrecoveredBefore = prev ? prev.unrecoveredAfter : 0;
   const recoveryNeed = expenses + unrecoveredBefore;
   const aglBefore = fundBalances(state, { upto: end, excludeAllocFrom: weekId }).AGL;
 
-  const cash = sales;
+  const cash = sales + otherIncome;
   const recovery = Math.min(cash, recoveryNeed);
   const afterRecovery = cash - recovery;
   const capitalGap = Math.max(0, minCapital - (aglBefore + recovery));
@@ -280,7 +289,7 @@ export function computeAllocation(state, weekId, opts = {}) {
   const split = splitByPct(distributable, pct, ids);
 
   return {
-    weekId, start, end, sales, expenses, surplus,
+    weekId, start, end, sales, otherIncome, cashIn: cash, expenses, surplus,
     unrecoveredBefore, recoveryNeed, recovery, topup, distributable,
     to: split, toSubuh: split.SUBUH || 0, toSalam: split.SALAM || 0, toAGL: split.AGL || 0,
     totalToAGL: recovery + topup + (split.AGL || 0),
@@ -294,14 +303,14 @@ export function computeAllocation(state, weekId, opts = {}) {
 export function weekHasActivity(state, weekId) {
   const end = addDays(weekId, 6);
   return state.days.some(d => d.date >= weekId && d.date <= end && daySales(d) > 0)
-    || state.txns.some(t => t.type === 'expense' && t.date >= weekId && t.date <= end);
+    || state.txns.some(t => (t.type === 'expense' || t.type === 'other_income') && t.date >= weekId && t.date <= end);
 }
 
 function activeUnconfirmed(state, today) {
   const confirmed = new Set(state.allocations.map(a => a.weekId));
   const weeks = new Set();
   for (const d of state.days) if (daySales(d) > 0) weeks.add(weekIdOf(state, d.date));
-  for (const t of state.txns) if (t.type === 'expense') weeks.add(weekIdOf(state, t.date));
+  for (const t of state.txns) if (t.type === 'expense' || t.type === 'other_income') weeks.add(weekIdOf(state, t.date));
   return [...weeks].filter(w => !confirmed.has(w) && w <= weekIdOf(state, today)).sort();
 }
 
@@ -358,7 +367,8 @@ export function allocationDrift(state, a) {
   const end = addDays(a.weekId, 6);
   const sales = salesInRange(state, a.weekId, end);
   const expenses = expenseTotal(state, a.weekId, end);
-  return { changed: sales !== a.sales || expenses !== a.expenses, sales, expenses, salesDiff: sales - a.sales, expDiff: expenses - a.expenses };
+  const other = otherIncomeTotal(state, a.weekId, end), aOther = a.otherIncome || 0;
+  return { changed: sales !== a.sales || expenses !== a.expenses || other !== aOther, sales, expenses, salesDiff: sales - a.sales, expDiff: expenses - a.expenses, otherDiff: other - aOther };
 }
 
 export function latestAllocation(state) { return previousAllocation(state, '9999-12-31'); }
@@ -384,9 +394,13 @@ export function rangeStats(state, from, to, today) {
   const expenses = sum(exps, t => t.amount);
   const byCat = {};
   for (const t of exps) { const c = t.category || 'Tanpa kategori'; byCat[c] = (byCat[c] || 0) + t.amount; }
+  const oth = otherIncomeInRange(state, from, to);
+  const otherIncome = sum(oth, t => t.amount);
+  const bySource = {};
+  for (const t of oth) { const c = t.category || 'Lain-lain'; bySource[c] = (bySource[c] || 0) + t.amount; }
   return {
-    from, to, sales, opDays, closedDays, unrecorded, expenses, byCat,
-    surplus: sales - expenses,
+    from, to, sales, otherIncome, bySource, income: sales + otherIncome, opDays, closedDays, unrecorded, expenses, byCat,
+    surplus: sales + otherIncome - expenses,   // Lebihan Tunai includes side income; the daily average does not
     avg: opDays ? Math.round(sales / opDays) : 0,
     best, purchaseCount: exps.length
   };
@@ -453,7 +467,7 @@ export function fundHistory(state, fund) {
     if (fund === 'AGL') {
       if (t.type === 'opening' && t.fund === 'AGL') rows.push({ date: t.date, label: 'Baki permulaan', amount: t.amount, id: t.id });
       if (t.type === 'capital_in') rows.push({ date: t.date, label: t.note || 'Tambahan modal pemilik', amount: t.amount, id: t.id });
-      if (t.type === 'expense') rows.push({ date: t.date, label: 'Belian: ' + (t.category || 'Tanpa kategori'), amount: -t.amount, id: t.id });
+      if (t.type === 'expense') rows.push({ date: t.date, label: 'Belian: ' + (t.item ? t.item + (t.qty ? ` ${t.qty} ${t.unit || ''}` : '') : (t.category || 'Tanpa kategori')), amount: -t.amount, id: t.id });
       if (t.type === 'capital_out') rows.push({ date: t.date, label: 'Pengeluaran modal' + (t.reason ? ` (${t.reason})` : ''), amount: -t.amount, id: t.id });
     } else {
       if (t.type === 'opening' && t.fund === fund) rows.push({ date: t.date, label: 'Baki permulaan', amount: t.amount, id: t.id });
@@ -532,8 +546,97 @@ export function validateBackupData(data) {
   if (errs.length) return errs;
   const intOk = v => Number.isInteger(v) && v >= 0 && v <= 1e11;
   data.days.forEach((d, i) => { if (!isValidDate(d.date) || !['open', 'closed'].includes(d.status) || !intOk(d.sales || 0)) errs.push(`Rekod jualan #${i + 1} tidak sah.`); });
-  const types = ['opening', 'capital_in', 'expense', 'capital_out', 'withdraw', 'deposit'];
+  const types = ['opening', 'capital_in', 'expense', 'capital_out', 'withdraw', 'deposit', 'other_income'];
   data.txns.forEach((t, i) => { if (!t.id || !isValidDate(t.date) || !types.includes(t.type) || !intOk(t.amount)) errs.push(`Transaksi #${i + 1} tidak sah.`); });
+  errs.push(...validateOrders(data.orders));
   data.allocations.forEach((a, i) => { if (!isValidDate(a.weekId) || !intOk(a.sales) || !Object.values(allocTo(a)).every(intOk)) errs.push(`Agihan #${i + 1} tidak sah.`); });
   return errs.slice(0, 10);
+}
+
+/* ------------------------------------------------------------------ */
+/* Kaunter (POS)                                                       */
+/* ------------------------------------------------------------------ */
+export const PAY_METHODS = { tunai: 'Tunai', qr: 'QR / e-Wallet', lain: 'Lain-lain' };
+
+/** Total of order lines in sen. lines: [{price, qty}] */
+export function cartTotal(lines) { return lines.reduce((a, l) => a + Math.round(l.price) * Math.round(l.qty), 0); }
+
+export function ordersOn(state, date, { includeVoid = false } = {}) {
+  return (state.orders || []).filter(o => o.date === date && (includeVoid || !o.void));
+}
+/** An order is paid unless it was saved as "bayar nanti" and not settled yet (older orders are always paid). */
+export const isPaid = o => !o.unpaid;
+/** Waiting to be prepared/collected (Giliran). Older orders without a status are finished. */
+export const inQueue = o => o.status === 'queue' && !o.void;
+/** Sales for a day according to the Kaunter: paid, non-cancelled orders only. */
+export function posDayTotal(state, date) { return sum(ordersOn(state, date).filter(isPaid), o => o.total); }
+/** All orders still in the queue (any date), oldest first. */
+export function queueOrders(state) {
+  return (state.orders || []).filter(inQueue).sort((a, b) => a.date.localeCompare(b.date) || (a.time || '').localeCompare(b.time || '') || a.no - b.no);
+}
+/** Non-cancelled orders not yet paid. */
+export function unpaidOrders(state) { return (state.orders || []).filter(o => !o.void && !isPaid(o)); }
+export function nextOrderNo(state, date) { return ordersOn(state, date, { includeVoid: true }).reduce((m, o) => Math.max(m, o.no || 0), 0) + 1; }
+
+/** Best-selling items and payment methods within a date range. */
+export function posStats(state, from, to) {
+  const items = {}, pay = {};
+  let orders = 0, total = 0, voided = 0;
+  for (const o of state.orders || []) {
+    if (o.date < from || o.date > to) continue;
+    if (o.void) { voided++; continue; }
+    if (!isPaid(o)) continue; // not sales until paid
+    orders++; total += o.total;
+    pay[o.pay] = (pay[o.pay] || 0) + o.total;
+    if (o.manual) continue; // a manual day total is not a menu item
+    for (const l of o.items) {
+      const k = l.name;
+      const it = items[k] = items[k] || { name: k, qty: 0, total: 0 };
+      it.qty += l.qty; it.total += l.price * l.qty;
+    }
+  }
+  return { orders, total, voided, avgOrder: orders ? Math.round(total / orders) : 0, pay, items: Object.values(items).sort((a, b) => b.qty - a.qty || b.total - a.total) };
+}
+
+export function validateOrders(orders) {
+  const errs = [];
+  if (orders === undefined) return errs;
+  if (!Array.isArray(orders)) return ['Bahagian "orders" rosak.'];
+  const intOk = v => Number.isInteger(v) && v >= 0 && v <= 1e11;
+  orders.forEach((o, i) => {
+    const okItems = Array.isArray(o.items) && o.items.length && o.items.every(l => intOk(l.price) && Number.isInteger(l.qty) && l.qty > 0);
+    if (!o.id || !isValidDate(o.date) || !intOk(o.total) || !okItems || cartTotal(o.items) !== o.total) errs.push(`Pesanan kaunter #${i + 1} tidak sah.`);
+  });
+  return errs;
+}
+
+/* ------------------------------------------------------------------ */
+/* Itemised purchases (Senarai item)                                   */
+/* ------------------------------------------------------------------ */
+export const UNITS = ['kg', 'g', 'pek', 'botol', 'tin', 'biji', 'ekor', 'liter', 'kotak', 'unit'];
+
+/** Purchase totals per item name within a range (only expenses entered with an item name). */
+export function itemPurchaseStats(state, from, to) {
+  const m = {};
+  for (const t of expensesInRange(state, from, to)) {
+    if (!t.item) continue;
+    const k = t.item.trim().toLowerCase();
+    const r = m[k] = m[k] || { item: t.item.trim(), total: 0, count: 0, qty: 0, unit: t.unit || '', mixedUnits: false };
+    r.total += t.amount; r.count++;
+    if (t.qty) { if (r.unit && t.unit && r.unit !== t.unit) r.mixedUnits = true; r.qty += Number(t.qty); r.unit = r.unit || t.unit || ''; }
+  }
+  return Object.values(m).map(r => ({ ...r, perUnit: r.qty && !r.mixedUnits ? Math.round(r.total / r.qty) : null })).sort((a, b) => b.total - a.total);
+}
+
+/** Build expense transactions for a multi-line purchase. Lines: [{item, qty, unit, amount, category}] */
+export function buildPurchaseLines(lines, { date, note = '', groupId, idFn, nowIso }) {
+  const rows = lines.filter(l => (l.item || '').trim() || l.amount);
+  if (!rows.length) throw new Error('Tambah sekurang-kurangnya satu item.');
+  return rows.map((l, i) => {
+    if (!(l.item || '').trim()) throw new Error(`Baris ${i + 1}: nama item kosong.`);
+    if (!Number.isInteger(l.amount) || l.amount <= 0) throw new Error(`Baris ${i + 1} (${l.item}): jumlah tidak sah.`);
+    const qty = l.qty === '' || l.qty === null || l.qty === undefined ? null : Number(l.qty);
+    if (qty !== null && !(qty > 0 && qty < 100000)) throw new Error(`Baris ${i + 1} (${l.item}): kuantiti tidak sah.`);
+    return { id: idFn(), type: 'expense', fund: 'AGL', date, amount: l.amount, category: l.category || '', item: l.item.trim(), qty, unit: qty !== null ? (l.unit || '') : '', note, groupId, createdAt: nowIso };
+  });
 }
