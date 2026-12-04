@@ -423,3 +423,8 @@ body.k-mode main#view { padding-bottom: calc(var(--nav-h) + 96px + env(safe-area
 .tagtxt { color: var(--red2); }
 .chip.tagedit { display: inline-flex; align-items: center; gap: 6px; } .chip.tagedit .x { border: 0; background: none; color: var(--bad); font-size: .9rem; padding: 0 2px; }
 .tag-form { display: flex; gap: 8px; margin-top: 8px; } .tag-form .inp { margin: 0; } .tag-form .btn { flex: none; }
+
+/* ---------- Item terlaris ikut hari ---------- */
+.day-chips { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 6px; margin-bottom: 4px; scrollbar-width: none; }
+.day-chips::-webkit-scrollbar { display: none; }
+.day-chips .chip { white-space: nowrap; flex: none; } .day-chips .chip small { opacity: .75; font-weight: 600; }

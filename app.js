@@ -6,13 +6,13 @@ import * as F from './finance.js';
 import * as DB from './db.js';
 import { barChart, lineChart, donut, initChartTips } from './charts.js';
 
-export const APP_VERSION = '1.6.0';
+export const APP_VERSION = '1.7.0';
 
 /* ================================================================== */
 /* State & helpers                                                     */
 /* ================================================================== */
 const S = { settings: F.defaultSettings(), days: [], txns: [], allocations: [], stock: [], orders: [] };
-const ui = { lastLine: -1, plist: null, cart: [], cartNote: '', kTab: 'menu', kCat: 'Semua', kPay: 'tunai', view: 'utama', calMonth: null, repMode: 'bulan', repMonth: null, repYear: null, fund: 'SUBUH', newColor: null, expTab: 'kos', wFund: 'SUBUH', busy: false, locked: false, hiddenAt: 0 };
+const ui = { posDay: null, lastLine: -1, plist: null, cart: [], cartNote: '', kTab: 'menu', kCat: 'Semua', kPay: 'tunai', view: 'utama', calMonth: null, repMode: 'bulan', repMonth: null, repYear: null, fund: 'SUBUH', newColor: null, expTab: 'kos', wFund: 'SUBUH', busy: false, locked: false, hiddenAt: 0 };
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -546,6 +546,7 @@ function daySheet(date) {
       <div class="row2"><button class="btn primary" type="submit">Simpan Jualan</button><button class="btn light" type="button" id="dfCuti">Tandakan Cuti</button></div></form>
     <button class="btn gold-o full" data-act="expSheetDate" data-arg="${date}">+ Rekod belian / kos pada tarikh ini</button>
     <button class="btn light full" data-act="incomeSheet" data-arg="${date}">+ Pendapatan sampingan pada tarikh ini</button>`}
+    ${F.posStats(S, date, date).items.length ? `<h4 class="sub">Item terjual</h4>${itemsTable(F.posStats(S, date, date).items)}` : ''}
     ${F.ordersOn(S, date, { includeVoid: true }).length ? `<h4 class="sub">Pesanan Kaunter</h4><div class="list">${F.ordersOn(S, date, { includeVoid: true }).sort((a, b) => b.no - a.no).map(orderRow).join('')}</div>` : ''}
     <h4 class="sub">Transaksi hari ini</h4>
     ${exps.length ? `<div class="list">${exps.map(txnRow).join('')}</div>` : '<p class="muted small">Tiada transaksi lain.</p>'}
@@ -1252,7 +1253,11 @@ function viewKaunter() {
   const top = `<div class="k-top"><div><b>🧾 Kaunter</b><small>${fdl(t)}</small></div><div class="k-sum"><small>Jualan hari ini</small><b>${rm(today)}</b><small>${F.ordersOn(S, t).length} pesanan</small></div></div>
     <div class="seg seg3"><button class="${ui.kTab === 'menu' ? 'on' : ''}" data-act="kTab" data-arg="menu">Menu</button>${s.queueEnabled ? `<button class="${ui.kTab === 'queue' ? 'on' : ''} ${queue.length ? 'has-q' : ''}" data-act="kTab" data-arg="queue">Giliran (${queue.length})</button>` : ''}<button class="${ui.kTab === 'orders' ? 'on' : ''}" data-act="kTab" data-arg="orders">Pesanan (${all.length})</button></div>`;
   if (ui.kTab === 'queue') return top + (queue.length ? `<div class="q-list">${queue.map(queueCard).join('')}</div><p class="small muted center">Siapkan ikut turutan. Pesanan paling lama di atas.</p>` : '<div class="card center"><p><b>Tiada pesanan menunggu 👍</b></p><p class="small muted">Pesanan baharu akan muncul di sini mengikut turutan.</p></div>');
-  if (ui.kTab === 'orders') return top + (all.length ? `<div class="card list">${all.map(orderRow).join('')}</div>` : '<p class="muted center">Belum ada pesanan hari ini.</p>');
+  if (ui.kTab === 'orders') {
+    const st = F.posStats(S, t, t);
+    return top + (all.length ? `<h4 class="sub">Item terjual hari ini <span class="muted small">(sudah bayar)</span></h4>${itemsTable(st.items)}
+      <h4 class="sub">Senarai pesanan</h4><div class="card list">${all.map(orderRow).join('')}</div>` : '<p class="muted center">Belum ada pesanan hari ini.</p>');
+  }
   if (!menu.length) return top + `<div class="card center"><p><b>Belum ada menu.</b></p><p class="small muted">Tambah item jualan anda (nama & harga) untuk mula guna Kaunter.</p>
     <button class="btn gold full" data-act="menuNew">+ Tambah item menu</button><button class="btn light full" data-act="kCustom">Jual item lain (harga sendiri)</button></div>`;
   return top + (cats.length > 2 ? `<div class="chips k-cats">${cats.map(c => `<button class="chip ${ui.kCat === c ? 'on' : ''}" data-act="kCat" data-arg="${esc(c)}">${esc(c)}</button>`).join('')}</div>` : '')
@@ -1478,15 +1483,29 @@ function menuItemSheet(id) {
   });
 }
 
+/** Table of items sold (best first). */
+function itemsTable(items, limit = 50) {
+  if (!items.length) return '<p class="small muted">Tiada item terjual.</p>';
+  return `<div class="card table"><div class="tr th"><span>Item</span><span>Kuantiti</span><span>Jualan</span></div>
+    ${items.slice(0, limit).map(i => `<div class="tr"><span>${esc(i.name)}</span><span>${i.qty}</span><span>${rm(i.total)}</span></div>`).join('')}</div>`;
+}
+
 function posReportBlock(from, to) {
-  const st = F.posStats(S, from, to);
-  if (!st.orders && !st.voided) return '';
+  const month = F.posStats(S, from, to);
+  if (!month.orders && !month.voided) return '';
+  // days in this month that have Kaunter orders, newest first
+  const days = [...new Set((S.orders || []).filter(o => o.date >= from && o.date <= to && !o.void && F.isPaid(o)).map(o => o.date))].sort().reverse();
+  if (ui.posDay && !days.includes(ui.posDay)) ui.posDay = null;
+  const d = ui.posDay;
+  const st = d ? F.posStats(S, d, d) : month;
+  const label = d ? fdl(d) : 'sepanjang ' + F.fmtMonth(F.monthKey(from));
   return `<h2 class="sec">Kaunter</h2>
-  <div class="kpis">${kpi('Bilangan pesanan', String(st.orders), st.voided ? `${st.voided} dibatalkan` : '')}${kpi('Purata setiap pesanan', rm(st.avgOrder))}
-    ${Object.entries(F.PAY_METHODS).map(([k, v]) => kpi(v, rm(st.pay[k] || 0), st.total ? Math.round((st.pay[k] || 0) / st.total * 100) + '% daripada kaunter' : '')).join('')}</div>
-  <h2 class="sec">Item terlaris</h2>
-  <div class="card table"><div class="tr th"><span>Item</span><span>Kuantiti</span><span>Jualan</span></div>
-    ${st.items.slice(0, 10).map(i => `<div class="tr"><span>${esc(i.name)}</span><span>${i.qty}</span><span>${rm(i.total)}</span></div>`).join('')}</div>`;
+  <div class="chips day-chips"><button class="chip ${d ? '' : 'on'}" data-act="posDay" data-arg="">Sebulan</button>${days.map(x => `<button class="chip ${x === d ? 'on' : ''}" data-act="posDay" data-arg="${x}">${Number(x.slice(8))} ${F.MONTH_SHORT[Number(x.slice(5, 7)) - 1]} <small>${F.DAY_SHORT[F.dow(x)]}</small></button>`).join('')}</div>
+  <p class="small muted">Menunjukkan: <b>${label}</b></p>
+  <div class="kpis">${kpi('Bilangan pesanan', String(st.orders), st.voided ? `${st.voided} dibatalkan` : '')}${kpi('Jualan kaunter', rm(st.total), 'Purata ' + rm(st.avgOrder) + ' / pesanan')}
+    ${Object.entries(F.PAY_METHODS).filter(([k]) => k !== 'lain' || st.pay.lain).map(([k, v]) => kpi(v, rm(st.pay[k] || 0), st.total ? Math.round((st.pay[k] || 0) / st.total * 100) + '% daripada kaunter' : '')).join('')}</div>
+  <h2 class="sec">Item terlaris ${d ? '— ' + F.fmtDate(d, 'long') : '(sebulan)'}</h2>
+  ${itemsTable(st.items, d ? 50 : 20)}`;
 }
 
 /* ================================================================== */
@@ -1598,7 +1617,8 @@ const ACTIONS = {
   daySheet, fund: f => { ui.fund = f; if (ui.view !== 'tabung') ui.view = 'tabung'; render(); },
   editTxn: id => { const t = S.txns.find(x => x.id === id); if (!t) return; closeSheet(); if (t.type === 'opening') editOpening(t); else if (t.type === 'other_income') incomeSheet({ edit: t }); else if (t.type === 'expense' || t.type === 'capital_in') expSheet({ edit: t }); else guarded(async () => { if (await deleteTxnFlow(t)) render(); }); },
   calMove: n => { ui.calMonth = F.addMonths(ui.calMonth, Number(n)); render(); },
-  repMove: n => { ui.repMonth = F.addMonths(ui.repMonth, Number(n)); render(); },
+  repMove: n => { ui.repMonth = F.addMonths(ui.repMonth, Number(n)); ui.posDay = null; render(); },
+  posDay: d => { ui.posDay = d || null; render(); },
   yearMove: n => { ui.repYear = String(Number(ui.repYear) + Number(n)); render(); },
   repMode: m => { ui.repMode = m; render(); },
   allocReview, allocUndo: w => guarded(() => allocUndo(w)),

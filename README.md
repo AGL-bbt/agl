@@ -67,6 +67,8 @@ Alamat aplikasi: **https://agl-bbt.github.io/agl/**
    - Pesanan yang salah: Kaunter → **Pesanan hari ini** → pilih pesanan → **Batalkan pesanan** (perlu sebab). Rekod kekal untuk semakan, tetapi tidak dikira dalam jualan.
    - **Kongsi resit** dihantar sebagai teks melalui WhatsApp.
    - Laporan bulanan menunjukkan **item terlaris** dan jualan **Tunai vs QR**. Laporan → **Pesanan Kaunter (CSV)** untuk Excel.
+   - **Item terlaris ikut hari:** dalam Laporan → bahagian Kaunter, sentuh butang tarikh (*Sebulan · 4 Dis · 3 Dis…*) untuk lihat item terjual pada hari itu sahaja.
+   - **Kaunter → tab Pesanan** menunjukkan *Item terjual hari ini*. Di **Kalendar**, sentuh mana-mana tarikh untuk lihat item terjual hari itu.
    - Tukar harga hanya memberi kesan kepada pesanan baharu.
 10. **Add-on (cheese, sos extra):** tambah sebagai item menu dalam kategori **"Tambahan"**, cth. *Cheese RM1.00*. Sentuh hanya jika pelanggan mahu. Ia muncul sebagai baris berasingan dalam resit dan laporan.
 11. **Pendapatan Sampingan** (cth. jual minyak terpakai): **+ Rekod Modal/Kos → Pendapatan Lain**, atau tab Rekod → **+ Pendapatan sampingan**. Pilih atau taip sumber, isi jumlah dan Simpan.
@@ -114,7 +116,7 @@ Rekod disimpan berasingan daripada fail aplikasi, jadi kemas kini tidak memadam 
 2. Dalam repository `agl`, pergi ke **Add file → Upload files**, seret masuk fail baharu, kemudian **Commit changes**. Fail dengan nama sama akan diganti secara automatik.
 3. Tunggu 5–10 minit. Kali seterusnya aplikasi dibuka dengan internet, bar emas **"Versi baharu tersedia"** akan muncul. Tekan bar itu untuk tukar ke versi baharu. Data anda kekal.
 4. **Jangan** tukar alamat laman dan **jangan** padam repository. Jika terpaksa berpindah, buat sandaran dahulu dan pulihkan di alamat baharu.
-5. Semak versi di **Tetapan → bawah sekali** (versi semasa: **v1.6.0**).
+5. Semak versi di **Tetapan → bawah sekali** (versi semasa: **v1.7.0**).
 
 ---
 
@@ -134,4 +136,4 @@ Rekod disimpan berasingan daripada fail aplikasi, jadi kemas kini tidak memadam 
 ## 7. Ujian yang telah dibuat
 
 - **149 semakan pengiraan kewangan** (termasuk Kaunter, giliran, pendapatan sampingan dan senarai item belian): contoh dalam spesifikasi, kerugian, modal tidak mencukupi, modal belum pulih dibawa ke minggu depan, jualan RM0, hari cuti & hari niaga fleksibel, edit & padam, halangan agihan berganda, perubahan peratus, pengeluaran, modal pemilik, belanja bulanan tetap, inventori, pengesahan sandaran, rekod bertarikh lampau dan tabung tambahan.
-- **137 semakan dalam pelayar** (termasuk Kaunter, naik taraf pangkalan data dari versi lama tanpa kehilangan rekod) pada saiz skrin telefon Android: persediaan, rekod jualan, belian, amaran rekod berganda, pengeluaran, kunci Tabung Salam, kalendar, sahkan/batal agihan, data kekal selepas aplikasi ditutup, **guna tanpa internet**, eksport CSV, sandaran → padam → pulih, sandaran rosak ditolak, kunci PIN, data demo, mod gelap, tambah/kunci/arkib tabung baharu, dan tiada ralat aplikasi.
+- **147 semakan dalam pelayar** (termasuk Kaunter, naik taraf pangkalan data dari versi lama tanpa kehilangan rekod) pada saiz skrin telefon Android: persediaan, rekod jualan, belian, amaran rekod berganda, pengeluaran, kunci Tabung Salam, kalendar, sahkan/batal agihan, data kekal selepas aplikasi ditutup, **guna tanpa internet**, eksport CSV, sandaran → padam → pulih, sandaran rosak ditolak, kunci PIN, data demo, mod gelap, tambah/kunci/arkib tabung baharu, dan tiada ralat aplikasi.
